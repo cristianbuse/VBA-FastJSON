@@ -1015,7 +1015,7 @@ Private Function ParseChars(ByRef inChars() As Integer _
                 If ct = numDigit Then
                     If hasLeadZero Then
                         i = i - 1
-                        Err.Raise 5, , "Leading zeroes are now allowed"
+                        Err.Raise 5, , "Leading zeroes are not allowed"
                     End If
                     hasLeadZero = (digitsCount = 0) And (ch = ccZero)
                     digitsCount = digitsCount + 1
@@ -1031,6 +1031,10 @@ Private Function ParseChars(ByRef inChars() As Integer _
                     hasLeadZero = False
                 ElseIf ct = numSign Then
                     If prevCT <> numExp Then GoTo Unexpected
+                ElseIf prevCT = numDot Then
+                    Err.Raise 5, , "Trailing dots are not allowed"
+                ElseIf prevCT = numExp Or prevCT = numSign Then
+                    Err.Raise 5, , "Expected digit"
                 Else
                     Exit For
                 End If

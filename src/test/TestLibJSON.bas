@@ -596,6 +596,15 @@ Private Sub TestParseNumberInvalid()
     Debug.Assert Not Parse("1.23456789x-999").IsValid
     Debug.Assert Not Parse("1.23456789h-999").IsValid
     Debug.Assert Not Parse(BytesToString(&H31, &H65, &HE5)).IsValid
+    Debug.Assert Not Parse("[1.]").IsValid
+    Debug.Assert Not Parse("[1.,2]").IsValid
+    Debug.Assert Not Parse("{""a"":1.}").IsValid
+    Debug.Assert Not Parse("1. ").IsValid
+    Debug.Assert Not Parse("1e ").IsValid
+    Debug.Assert Not Parse("[1e+]").IsValid
+    Debug.Assert Not Parse("[-]").IsValid
+    Debug.Assert Not Parse("-").IsValid
+    Debug.Assert Not Parse("1.").IsValid
 End Sub
 
 Private Sub TestParseStringValid()
