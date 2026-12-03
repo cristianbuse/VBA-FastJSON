@@ -269,6 +269,7 @@ Private Type SerializeContextInfo
     firstItemPtr As LongPtr
     firstKeyPtr As LongPtr
     epClose As EncodedPosition
+    vSerializable As Variant
 End Type
 
 Private Type JSONOptions
@@ -1334,7 +1335,6 @@ Public Function Serialize(ByRef jsonData As Variant _
     Dim i As Long
     Dim j As Long
     Dim obj As Object
-    Dim v As Variant
     '
     If indentSpaces > 0 Then
         beautify = True
@@ -1438,7 +1438,7 @@ Public Function Serialize(ByRef jsonData As Variant _
                     isDict = True
                 Else 'Try 'ToSerializable' via late-binding
                     On Error Resume Next
-                    Assign v, vars.arr(0).ToSerializable
+                    Assign levels(depth).vSerializable, vars.arr(0).ToSerializable
                     isSerializable = (Err.Number = 0)
                     On Error GoTo 0
                     If Not isSerializable Then GoTo InsertNull
@@ -1562,7 +1562,7 @@ Public Function Serialize(ByRef jsonData As Variant _
                     .ub = -1
                     .epClose = epFalse
                     .iUnkPtr = iPtr
-                    vars.sa.pvData = VarPtr(v)
+                    vars.sa.pvData = VarPtr(levels(depth - 1).vSerializable)
                     vt = vars.vt(0)
                 Else
                     .ub = coll.Count - 1
