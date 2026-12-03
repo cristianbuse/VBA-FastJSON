@@ -1459,6 +1459,7 @@ Public Function Serialize(ByRef jsonData As Variant _
                     If .ub = -1 Then
                         ep = epDict
                         .epClose = epFalse
+                        .iUnkPtr = NullPtr
                     Else
                         If isScripting Then .arrKeys = obj.Keys() _
                                        Else .arrKeys = dict.Keys()
@@ -1569,6 +1570,7 @@ Public Function Serialize(ByRef jsonData As Variant _
                     If .ub < 0 Then
                         ep = epArray
                         .epClose = epFalse
+                        .iUnkPtr = NullPtr
                     Else
                         ep = epLBracket
                         .epClose = epRBracket
@@ -1620,6 +1622,7 @@ Public Function Serialize(ByRef jsonData As Variant _
             With levels(depth)
                 .isDict = False
                 .incIndex = 1
+                .iUnkPtr = NullPtr
                 If totalElem = 0 Then
                     .ub = -1
                     ep = epArray

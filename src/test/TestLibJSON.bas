@@ -1043,6 +1043,10 @@ Private Sub TestSerializeCircularRef()
     Debug.Assert Serialize(dict, failIfCircularRef:=True) = vbNullString
     Serialize dict, failIfCircularRef:=True, outError:=s
     Debug.Assert LenB(s) > 0 'outError = "Circular reference detected"
+    '
+    Set dict = New Dictionary
+    dict.Add "a", 1
+    Debug.Assert Serialize(Array(dict, Array(dict))) = "[{""a"":1},[{""a"":1}]]"
 End Sub
     
 Private Sub TestSerializeCodePage()
