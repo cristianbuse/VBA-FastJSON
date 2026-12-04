@@ -609,6 +609,8 @@ Private Function Decode(ByVal jsonPtr As LongPtr _
     Dim inPrevLeft As LongPtr
     Dim outPrevLeft As LongPtr
     Dim charSize As Long
+    Dim noBuf As LongPtr  'Stays 0: passed as *inbuf / *outbuf to reset cd
+    Dim noLeft As LongPtr
     '
     Select Case jpCode
     Case jpCodeUTF8:                   charSize = byteSize
@@ -633,6 +635,7 @@ Private Function Decode(ByVal jsonPtr As LongPtr _
         End If
         collDescriptors.Add cd, CStr(jpCode)
     End If
+    iconv cd, noBuf, noLeft, noBuf, noLeft 'Null *inbuf resets the state
     Do
         memmove ByVal errno_location, 0&, longSize
         inPrevLeft = inBytesLeft
@@ -644,7 +647,7 @@ Private Function Decode(ByVal jsonPtr As LongPtr _
         Dim errNo As Long: memmove errNo, ByVal errno_location, longSize
         '
         If (errNo = EILSEQ Eqv errNo = EINVAL) Or failIfInvalidByteSequence _
-        Then
+                                               Or outBytesLeft < intSize Then
             Select Case errNo
                 Case EILSEQ: outErrDesc = "Invalid byte sequence: "
                 Case EINVAL: outErrDesc = "Incomplete byte sequence: "
@@ -656,6 +659,7 @@ Private Function Decode(ByVal jsonPtr As LongPtr _
         memmove ByVal outBuffPtr, ByVal defPtr, intSize
         outBytesLeft = outBytesLeft - intSize
         outBuffPtr = outBuffPtr + intSize
+        If inBytesLeft <= charSize Then Exit Do 'Bad or incomplete last unit
         jsonPtr = jsonPtr + charSize
         inBytesLeft = inBytesLeft - charSize
     Loop
@@ -2143,31 +2147,42 @@ Private Function Encode(ByVal jsonPtr As LongPtr _
                       , Optional ByRef outErrDesc As String _
                       , Optional ByVal failIfInvalidCharacter As Boolean) As Boolean
 #If Mac Then
-    outBuff = Space$(charCount)
-    outBuffSize = charCount * 2
-    outBuffPtr = StrPtr(outBuff)
-    '
-    Dim inBytesLeft As LongPtr:  inBytesLeft = outBuffSize
-    Dim outBytesLeft As LongPtr: outBytesLeft = outBuffSize
-    Static collDescriptors As New Collection
-    Dim cd As LongPtr
+    Dim maxBytes As Long 'Most bytes one UTF-16 unit can become, incl. U+FFFD
     Dim defaultChar As String
-    Dim defPtr As LongPtr
-    Dim defSize As Long
-    Dim nonRev As LongPtr
-    Dim inPrevLeft As LongPtr
-    Dim outPrevLeft As LongPtr
     '
     Select Case jpCode
-    Case jpCodeUTF8:    defaultChar = ChrW$(&HBFEF) & ChrB$(&HBD) '0xFFFD UTF8
-    Case jpCodeUTF32LE: defaultChar = ChrW$(&HFFFD) & vbNullChar
-    Case jpCodeUTF32BE: defaultChar = vbNullChar & ChrW$(&HFFFD)
+    Case jpCodeUTF8
+        maxBytes = 3 'U+0800 to U+FFFF, and U+FFFD for a lone surrogate
+        defaultChar = ChrW$(&HBFEF) & ChrB$(&HBD) 'U+FFFD: EF BF BD
+    Case jpCodeUTF32LE
+        maxBytes = 4
+        defaultChar = ChrW$(&HFFFD) & vbNullChar  'U+FFFD: FD FF 00 00
+    Case jpCodeUTF32BE
+        maxBytes = 4
+        defaultChar = vbNullChar & ChrW$(&HFDFF)  'U+FFFD: 00 00 FF FD
     Case Else
         outErrDesc = "Code Page: " & jpCode & " not supported"
         Exit Function
     End Select
-    defPtr = StrPtr(defaultChar)
-    defSize = LenB(defaultChar)
+    If charCount > &H7FFFFFFF \ maxBytes Then
+        outErrDesc = "Text too large to convert to CP" & jpCode
+        Exit Function
+    End If
+    outBuffSize = charCount * maxBytes 'Worst case, so iconv never hits E2BIG
+    outBuff = Space$((outBuffSize + 1) \ 2)
+    outBuffPtr = StrPtr(outBuff)
+    '
+    Static collDescriptors As New Collection
+    Dim inBytesLeft As LongPtr:  inBytesLeft = charCount * intSize
+    Dim outBytesLeft As LongPtr: outBytesLeft = outBuffSize
+    Dim defPtr As LongPtr:       defPtr = StrPtr(defaultChar)
+    Dim defSize As Long:         defSize = LenB(defaultChar)
+    Dim cd As LongPtr
+    Dim nonRev As LongPtr
+    Dim inPrevLeft As LongPtr
+    Dim outPrevLeft As LongPtr
+    Dim noBuf As LongPtr  'Stays 0: passed as *inbuf / *outbuf to reset cd
+    Dim noLeft As LongPtr
     '
     On Error Resume Next
     cd = collDescriptors(CStr(jpCode))
@@ -2184,6 +2199,7 @@ Private Function Encode(ByVal jsonPtr As LongPtr _
         End If
         collDescriptors.Add cd, CStr(jpCode)
     End If
+    iconv cd, noBuf, noLeft, noBuf, noLeft 'Null *inbuf resets the state
     Do
         memmove ByVal errno_location, 0&, longSize
         inPrevLeft = inBytesLeft
@@ -2195,7 +2211,7 @@ Private Function Encode(ByVal jsonPtr As LongPtr _
         Dim errNo As Long: memmove errNo, ByVal errno_location, longSize
         '
         If (errNo = EILSEQ Eqv errNo = EINVAL) Or failIfInvalidCharacter _
-        Then
+                                               Or outBytesLeft < defSize Then
             Select Case errNo
                 Case EILSEQ: outErrDesc = "Invalid character: "
                 Case EINVAL: outErrDesc = "Incomplete character sequence: "
