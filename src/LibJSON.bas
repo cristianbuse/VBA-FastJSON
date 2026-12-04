@@ -37,7 +37,7 @@ Attribute VB_Name = "LibJSON"
 '  - The names within an object SHOULD be unique, for better interoperability
 '  - There is no requirement that the values in an array be of the same type
 '  - Numbers:
-'     * Leading zeros are not allowed
+'     * Leading zeroes are not allowed
 '     * A fraction part is a decimal point followed by one or more digits
 '     * An exponent part begins with the letter E in uppercase or lowercase,
 '       which may be followed by a plus or minus sign. The E and optional
@@ -999,15 +999,27 @@ Private Function ParseChars(ByRef inChars() As Integer _
             Dim hasLeadZero As Boolean: hasLeadZero = False
             Dim hasDot As Boolean:      hasDot = False
             Dim hasExp As Boolean:      hasExp = False
-            Dim digitsCount As Long
             Dim ct As CharType
             Dim prevCT As CharType
+            #If Windows Then 'To decide when to use CDec
+                Dim isExpNeg As Boolean:  isExpNeg = False
+                Dim preDotDigits As Long: preDotDigits = 0
+                Dim leadZeroes As Long:   leadZeroes = 0
+                Dim sigDigits As Long:    sigDigits = 0
+                Dim trailZeroes As Long:  trailZeroes = 0
+                Dim expValue As Long:     expValue = 0
+            #End If
             '
             j = 0
             buff.arr(j) = ch
             hasLeadZero = (ch = ccZero)
             ct = cm.toType(ch)
-            digitsCount = -CLng(ct = numDigit)
+            #If Windows Then
+                If ct = numDigit Then
+                    preDotDigits = 1
+                    If hasLeadZero Then leadZeroes = 1 Else sigDigits = 1
+                End If
+            #End If
             For i = i + 1 To ub
                 prevCT = ct
                 ch = inChars(i)
@@ -1017,8 +1029,25 @@ Private Function ParseChars(ByRef inChars() As Integer _
                         i = i - 1
                         Err.Raise 5, , "Leading zeroes are not allowed"
                     End If
-                    hasLeadZero = (digitsCount = 0) And (ch = ccZero)
-                    digitsCount = digitsCount + 1
+                    'Only a 0 straight after a leading minus can be a leading zero
+                    hasLeadZero = (j = 0) And (prevCT = numSign) And (ch = ccZero)
+                    #If Windows Then
+                        If hasExp Then 'Clamped: only needed for the magnitude test
+                            If expValue < 100000 Then
+                                expValue = expValue * 10 + ch - ccZero
+                            End If
+                        Else
+                            If Not hasDot Then preDotDigits = preDotDigits + 1
+                            If ch <> ccZero Then
+                                sigDigits = sigDigits + trailZeroes + 1
+                                trailZeroes = 0
+                            ElseIf sigDigits = 0 Then
+                                leadZeroes = leadZeroes + 1
+                            Else
+                                trailZeroes = trailZeroes + 1
+                            End If
+                        End If
+                    #End If
                 ElseIf ch = ccDot Then
                     If prevCT <> numDigit Or hasDot _
                                           Or hasExp Then GoTo Unexpected
@@ -1031,6 +1060,9 @@ Private Function ParseChars(ByRef inChars() As Integer _
                     hasLeadZero = False
                 ElseIf ct = numSign Then
                     If prevCT <> numExp Then GoTo Unexpected
+                    #If Windows Then
+                        isExpNeg = (ch = ccMinus)
+                    #End If
                 ElseIf prevCT = numDot Then
                     Err.Raise 5, , "Trailing dots are not allowed"
                 ElseIf prevCT = numExp Or prevCT = numSign Then
@@ -1054,29 +1086,27 @@ Private Function ParseChars(ByRef inChars() As Integer _
             '
             If buff.arr(j) = ccZero And hasDot And Not hasExp Then
                 'Remove trailing zeroes
-                digitsCount = digitsCount - j
                 Do While j > 0
                     If buff.arr(j - 1) <> ccZero Then Exit Do
                     j = j - 1
                 Loop
                 If cm.toType(buff.arr(j - 1)) = numDigit Then j = j - 1
-                digitsCount = digitsCount + j
             End If
             '
             v = Left$(sBuff, j + 1)
             #If Mac Then
                 v = CDbl(v)
             #Else
-                Const maxDigits As Long = 15 'Double supports 15 digits
-                If digitsCount > maxDigits Then
+                Const maxDigits As Long = 15  'Double supports 15 digits
+                Const minDecExp As Long = -13 'Decimal keeps 16+ digits from 1E-13
+                Dim msdExp As Long            'Power of 10 of 1st significant digit
+                If isExpNeg Then expValue = -expValue
+                msdExp = preDotDigits - leadZeroes - 1 + expValue 'e.g. 0.0012 -> -3
+                If sigDigits > maxDigits And msdExp >= minDecExp Then
                     On Error Resume Next
                     v = CDec(v)
                     On Error GoTo ErrorHandler
-                    If VarType(v) = vbString Then
-                        v = CDbl(v)
-                    ElseIf v = 0 Then 'Underflow?
-                        v = CDbl(Left$(sBuff, j + 1))
-                    End If
+                    If VarType(v) = vbString Then v = CDbl(v) 'Decimal overflow
                 Else
                     v = CDbl(v)
                 End If

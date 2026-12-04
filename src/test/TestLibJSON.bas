@@ -471,6 +471,17 @@ Private Sub TestParseNumberValid()
     Debug.Assert Parse("123e45").Value = 1.23E+47
     Debug.Assert Parse("123.45e67").Value = 1.2345E+69
     Debug.Assert Parse("123.4567").Value = 123.4567
+    Debug.Assert Parse("0.00000000000000000000000000006").Value = 6E-29
+    Debug.Assert Parse("1.4999999999999E-28").Value = 1.4999999999999E-28
+    Debug.Assert Parse("1.2345678901234567E-20").Value = CDbl("1.2345678901234567E-20")
+#If Windows Then
+    Debug.Assert Parse("1.234567890123456E-13").Value = CDec("1.234567890123456E-13")
+    Debug.Assert Parse("12345678901234567890").Value = CDec("12345678901234567890")
+#Else
+    Debug.Assert Parse("1.234567890123456E-13").Value = CDbl("1.234567890123456E-13")
+    Debug.Assert Parse("12345678901234567890").Value = CDbl("12345678901234567890")
+#End If
+    Debug.Assert Parse("1.0000000000000000E5").Value = 100000
 End Sub
 
 Private Sub TestParseNumberValidLargeExponent()
