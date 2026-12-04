@@ -842,6 +842,8 @@ Private Sub TestSerializePrimitive()
     Debug.Assert Serialize(#4/4/2025#) = """2025-04-04 00:00:00"""
     Debug.Assert Serialize(#4/4/2025#, formatDateISO:=True) = """2025-04-04T00:00:00Z"""
     Debug.Assert Serialize(#4/4/2025# + 250.631 / 86400, formatDateISO:=True) = """2025-04-04T00:04:10.631Z"""
+    Debug.Assert Serialize(#4/4/2025# + 7 / 24 + 0.05 / 86400, formatDateISO:=True) = """2025-04-04T07:00:00.050Z"""
+    Debug.Assert Serialize(#4/4/1870# - 7 / 24 - 0.005 / 86400, formatDateISO:=True) = """1870-04-04T07:00:00.005Z"""
     Debug.Assert Serialize(CVErr(123)) = """Error 123"""
 End Sub
 

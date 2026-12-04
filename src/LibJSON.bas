@@ -1333,8 +1333,8 @@ Public Function Serialize(ByRef jsonData As Variant _
                         , Optional ByVal jpCode As JsonPageCode = jpCodeUTF16LE _
                         , Optional ByVal failIfInvalidCharacter As Boolean = False _
                         , Optional ByRef outError As String) As String
-    Const dateF As String = "yyyy-mm-dd hh:nn:ss"
-    Const dateFStr As String = "\""yyyy-mm-dd hh:nn:ss\"""
+    Const dateF As String = "yyyy-mm-dd hh\:nn\:ss"
+    Const dateFStr As String = "\""yyyy-mm-dd hh\:nn\:ss\"""
     Const maxBit As Long = &H40000000
     Const maxBuf As Long = &H7FFFFFFF
     Const errMissing As Long = &H80020004
@@ -2070,17 +2070,16 @@ End Function
 'Uses the yyyy-mm-ddThh:nn:ss.sZ extended format
 Private Function FormatISOExt(ByRef vDate As Variant) As String
     Const secondsPerDay As Double = 86400
-    Const usPerSecond As Double = 1000000
     Dim days As Double: days = vDate
-    Dim frac As Double: frac = (days - Int(days)) * secondsPerDay
+    Dim secs As Double: secs = Abs(days - Fix(days)) * secondsPerDay
+    Dim ms As Long:     ms = CLng((secs - Int(secs)) * 1000)
     '
-    frac = CLng((frac - Int(frac)) * usPerSecond) / usPerSecond
-    If frac = 0 Or frac = 1 Then
-        FormatISOExt = Format$(days, "yyyy-mm-ddThh:nn:ssZ")
+    If ms = 0 Or ms = 1000 Then
+        FormatISOExt = Format$(days, "yyyy-mm-ddThh\:nn\:ssZ")
     Else
-        days = days - frac / secondsPerDay 'Avoid rounding
-        FormatISOExt = Format$(days, "yyyy-mm-ddThh:nn:ss") _
-                     & "." & Int(frac * 1000) & "Z"
+        days = Fix(days) + Sgn(days) * Int(secs) / secondsPerDay
+        FormatISOExt = Format$(days, "yyyy-mm-ddThh\:nn\:ss") _
+                     & "." & Right$("00" & ms, 3) & "Z"
     End If
 End Function
 
