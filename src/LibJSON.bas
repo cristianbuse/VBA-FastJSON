@@ -19,7 +19,7 @@ Attribute VB_Name = "LibJSON"
 ''     * Supports 'extensions' via the available arguments - see repository docs
 ''  - Serializer:
 ''     * Non-Recursive - avoids 'Out of stack space' for deep nesting
-''     * Detects cirular object references
+''     * Detects circular object references
 ''     * Can sort keys
 ''     * Supports multi-dimensional arrays
 ''     * Supports 'options' via the available arguments - see repository docs
@@ -47,7 +47,7 @@ Attribute VB_Name = "LibJSON"
 '  - Strings:
 '     * A string begins and ends with quotation marks
 '     * All Unicode characters may be placed within the quotation marks, except
-'       for the characters that MUST be escaped: question mark, reverse solidus
+'       for the characters that MUST be escaped: quotation mark, reverse solidus
 '       and control characters (U+0000 through U+001F)
 '     * Any character may be escaped
 '     * If the character is in the BMP (U+0000 through U+FFFF), then it may be
@@ -1282,7 +1282,7 @@ End Function
 '     - True:            converts vbError, vbDate and number data types to text
 ' * failIfNonTextKeys:
 '     - False (Default): does nothing - non-text keys are skipped,
-'                        unless 'failIfNonTextKeys' is 'True' and converted
+'                        unless 'forceKeysToText' is 'True' and converted
 '     - True:            fails if a non-text key is found.
 '                        Note that if 'forceKeysToText' is 'True' then only
 '                        fails if there are keys that cannot be converted
@@ -2266,7 +2266,7 @@ End Function
 '   Instead we convert to UTF8 bytes F0 9F 98 8A and only then return those as
 '   a UTF16LE percent format: %F0%9F%98%8A
 'Parameters:
-' * dataUTF16LEt: String or Byte / Integer 1D array
+' * dataUTF16LE: String or Byte / Integer 1D array
 ' * spaceAsPlus: defines how the Space character (code 32 / 0x20) is encoded
 '     - False (Default): %20
 '     - True:            +

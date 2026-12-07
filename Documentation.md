@@ -35,6 +35,7 @@ Public Type ParseResult
     Value As Variant
     IsValid As Boolean
     Error As String
+	Position As Long
 End Type
 ```
 
@@ -195,12 +196,12 @@ Input data can be any of the following:
 - Any class that has a ```ToSerializable() As Variant``` method (```Property Get``` or ```Function```). Please see [discussion](https://github.com/cristianbuse/VBA-FastJSON/discussions/2) and [issue](https://github.com/cristianbuse/VBA-FastJSON/issues/6). The method is called via late-binding (```IDispatch::Invoke```)
 - ```vbError``` or ```vbDate``` are simply converted to ```vbString```
 
-Please not input ```String```(s) must be ```UTF16LE``` regardless if nested or not.
+Please note input ```String```(s) must be ```UTF16LE``` regardless if nested or not.
 
 Invalid data types (direct or nested) are replaced with ```Null```:
 - ```Empty```
 - User Defined Type (UDT) - note this is rare for daily VBA use because native UDTs cannot be coerced to ```Variant```
-- ```Nothing``` or an interface not implementing a ```ToDictionary``` method - see 
+- ```Nothing``` or an interface not implementing a ```ToSerializable``` method - see 
 - Uninitialized Arrays
 - Special ```Single```/```Double``` values: +Inf, -Inf, SNaN, QNaN
 - Circular references (by default - see below)
@@ -304,4 +305,4 @@ However, the ```jpCode``` argument allows ```UTF8```, ```UTF16BE``` and ```UTF32
 
 By default (```failIfInvalidCharacter = False```), replaces each illegal character with ```U+FFFD``` (encoded for the target code page).
 
-If ```failIfInvalidCharacter = True``` then the function fails if an illegal character is found. For example, a long surrogate like ```Serialize(ChrW$(&HDADA), escapeNonASCII:=False, failIfInvalidCharacter:=True, jpCode:=jpCodeUTF8)``` will fail. On failure, function returns ```vbNullString``` while also returning an appropriate error message via the ```Optional ByRef outError As String```.
+If ```failIfInvalidCharacter = True``` then the function fails if an illegal character is found. For example, a lone surrogate like ```Serialize(ChrW$(&HDADA), escapeNonASCII:=False, failIfInvalidCharacter:=True, jpCode:=jpCodeUTF8)``` will fail. On failure, function returns ```vbNullString``` while also returning an appropriate error message via the ```Optional ByRef outError As String```.
