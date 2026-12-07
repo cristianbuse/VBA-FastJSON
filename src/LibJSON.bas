@@ -932,6 +932,7 @@ Private Function ParseChars(ByRef inChars() As Integer _
             Dim wasHighSurrogate As Boolean: wasHighSurrogate = False
             Dim isLowSurrogate As Boolean
             Dim endFound As Boolean: endFound = False
+            Dim startPos As Long: startPos = i
             '
             j = 0
             For i = i + 1 To ub
@@ -991,7 +992,7 @@ Private Function ParseChars(ByRef inChars() As Integer _
             '
             If cInfo.tAllow And allowString Then
                 cInfo.pendingKey = Left$(sBuff, j)
-                cInfo.pendingKeyPos = i - j
+                cInfo.pendingKeyPos = startPos
                 cInfo.tAllow = allowColon
             Else
                 v = Left$(sBuff, j)
@@ -1171,12 +1172,13 @@ Unexpected:
 ErrorHandler:
     buff.sa.rgsabound0.cElements = 0
     buff.sa.pvData = NullPtr
+    curr.sa.pvData = VarPtr(curr)
     If Err.Number = 9 Then
         Select Case ch
             Case ccBackslash: If i > ub Then outError = "Incomplete escape" _
                                         Else outError = "Invalid hex"
             Case ccLowF:  outError = "Expected 'false'"
-            Case ccLowN:  outError = "Expected null'"
+            Case ccLowN:  outError = "Expected 'null'"
             Case ccLowT:  outError = "Expected 'true'"
             Case Else: outError = "Invalid literal"
         End Select
