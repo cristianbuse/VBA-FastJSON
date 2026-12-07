@@ -261,7 +261,6 @@ Private Type SerializeContextInfo
     arrKeys() As Variant
     arrItems() As Variant
     isDict As Boolean
-    isSerializable  As Boolean
     incIndex As Long
     currIndex As Long
     ub As Long
@@ -606,8 +605,6 @@ Private Function Decode(ByVal jsonPtr As LongPtr _
     Dim defaultChar As String: defaultChar = ChrW$(&HFFFD)
     Dim defPtr As LongPtr:     defPtr = StrPtr(defaultChar)
     Dim nonRev As LongPtr
-    Dim inPrevLeft As LongPtr
-    Dim outPrevLeft As LongPtr
     Dim charSize As Long
     Dim noBuf As LongPtr  'Stays 0: passed as *inbuf / *outbuf to reset cd
     Dim noLeft As LongPtr
@@ -638,8 +635,6 @@ Private Function Decode(ByVal jsonPtr As LongPtr _
     iconv cd, noBuf, noLeft, noBuf, noLeft 'Null *inbuf resets the state
     Do
         memmove ByVal errno_location, 0&, longSize
-        inPrevLeft = inBytesLeft
-        outPrevLeft = outBytesLeft
         nonRev = iconv(cd, jsonPtr, inBytesLeft, outBuffPtr, outBytesLeft)
         If nonRev >= 0 Then Exit Do
         Const EILSEQ As Long = 92
@@ -704,7 +699,6 @@ Private Function Decode(ByVal jsonPtr As LongPtr _
 End Function
 #If Mac Then
 Private Function PageCodeDesc(ByVal jpCode As JsonPageCode) As String
-    Dim result As String
     Select Case jpCode
         Case jpCodeUTF8:    PageCodeDesc = "UTF-8"
         Case jpCodeUTF16LE: PageCodeDesc = "UTF-16LE"
@@ -793,26 +787,6 @@ Private Property Let MemLongPtr(ByVal memAddress As LongPtr _
             .sa.rgsabound0.cElements = 0
             .sa.pvData = NullPtr
         End With
-    #End If
-End Property
-Private Property Get MemLongPtr(ByVal memAddress As LongPtr) As LongPtr
-    #If Mac Then
-        memmove MemLongPtr, ByVal memAddress, ptrSize
-    #ElseIf TWINBASIC Then
-        GetMemPtr memAddress, MemLongPtr
-    #Else
-        Static pa As PointerAccessor
-        '
-        If pa.sa.cDims = 0 Then
-            InitSafeArray pa.sa, ptrSize
-            MemLongPtr(VarPtr(pa)) = VarPtr(pa.sa)
-        End If
-        '
-        pa.sa.pvData = memAddress
-        pa.sa.rgsabound0.cElements = 1
-        MemLongPtr = pa.arr(0)
-        pa.sa.rgsabound0.cElements = 0
-        pa.sa.pvData = NullPtr
     #End If
 End Property
 #If Windows And (TWINBASIC = 0) Then
@@ -2197,8 +2171,6 @@ Private Function Encode(ByVal jsonPtr As LongPtr _
     Dim defSize As Long:         defSize = LenB(defaultChar)
     Dim cd As LongPtr
     Dim nonRev As LongPtr
-    Dim inPrevLeft As LongPtr
-    Dim outPrevLeft As LongPtr
     Dim noBuf As LongPtr  'Stays 0: passed as *inbuf / *outbuf to reset cd
     Dim noLeft As LongPtr
     '
@@ -2220,8 +2192,6 @@ Private Function Encode(ByVal jsonPtr As LongPtr _
     iconv cd, noBuf, noLeft, noBuf, noLeft 'Null *inbuf resets the state
     Do
         memmove ByVal errno_location, 0&, longSize
-        inPrevLeft = inBytesLeft
-        outPrevLeft = outBytesLeft
         nonRev = iconv(cd, jsonPtr, inBytesLeft, outBuffPtr, outBytesLeft)
         If nonRev >= 0 Then Exit Do
         Const EILSEQ As Long = 92
