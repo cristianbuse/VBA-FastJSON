@@ -1549,9 +1549,9 @@ Public Function Serialize(ByRef jsonData As Variant _
                                     .arrKeys(i) = CStr(.arrKeys(i))
                                 Else
                                     Dim isInfOrNaN As Boolean: isInfOrNaN = False
-                                    If vt < vbCurrency Then 'Float
+                                    If vtKey < vbCurrency Then 'Float
                                         ints.sa.pvData = VarPtr(.arrKeys(i))
-                                        With infOrNaN(vt)
+                                        With infOrNaN(vtKey)
                                             ints.sa.pvData = ints.sa.pvData + .Offset
                                             isInfOrNaN = (ints.arr(0) And .Mask) = .Mask
                                         End With
