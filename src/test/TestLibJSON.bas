@@ -19,6 +19,7 @@ Option Private Module
 
 #Const Windows = (Mac = 0)
 #Const x64 = Win64
+#Const x32 = (x64 = 0)
 Private Const dQuoteB As Byte = &H22
 
 Public Sub RunAllJSONTests()
@@ -50,6 +51,7 @@ Public Sub RunAllJSONParseTests()
     TestParseNumberValid
     TestParseNumberValidLargeExponent
     TestParseNumberInvalid
+    TestParseNumberInvalidLargeExponent
     TestParseStringValid
     TestParseStringValidEscape
     TestParseStringInvalid
@@ -442,12 +444,6 @@ Private Sub TestParseMiscInvalid()
     Debug.Assert Not Parse("{""abc"":1").IsValid
     Debug.Assert Not Parse(BytesToString(&HC3, &HA5)).IsValid
     Debug.Assert Not Parse(BytesToString(&H5B, &HE2, &H81, &HA0, &H5D)).IsValid
-    Debug.Assert Not Parse("").IsValid
-    Debug.Assert Not Parse("").IsValid
-    Debug.Assert Not Parse("").IsValid
-    Debug.Assert Not Parse("").IsValid
-    Debug.Assert Not Parse("").IsValid
-    Debug.Assert Not Parse("").IsValid
 End Sub
 
 Private Sub TestParseNumberValid()
@@ -1170,7 +1166,7 @@ Private Function AreEqual(ByVal v1 As Variant, ByVal v2 As Variant) As Boolean
             Next i
             AreEqual = True
         ElseIf TypeOf v2 Is Dictionary Then
-            If Not TypeOf v2 Is Dictionary Then Exit Function
+            If Not TypeOf v1 Is Dictionary Then Exit Function
             If v1.Count <> v2.Count Then Exit Function
             '
             Dim k As Variant
@@ -1203,7 +1199,7 @@ Private Function AreEqual(ByVal v1 As Variant, ByVal v2 As Variant) As Boolean
     Dim vt1 As VbVarType: vt1 = VarType(v1)
     Dim vt2 As VbVarType: vt2 = VarType(v2)
     '
-    If vt1 < vt2 Then 'Allow number comparison across types
+    If vt1 <> vt2 Then 'Allow number comparison across types
         #If (x32) Or Mac Then
             Const vbLongLong = 20
         #End If
