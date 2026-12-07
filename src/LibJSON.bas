@@ -511,11 +511,11 @@ Private Function DetectBOM(ByRef bytes() As Byte _
     Dim wasFound As Boolean
     '
     If boms(0).sizeB = 0 Then 'https://en.wikipedia.org/wiki/Byte_order_mark
-        InitBOM boms(0), jpCodeUTF8, &HEF, &HBB, &HBF
-        InitBOM boms(1), jpCodeUTF16LE, &HFF, &HFE
-        InitBOM boms(2), jpCodeUTF16BE, &HFE, &HFF
-        InitBOM boms(3), jpCodeUTF32LE, &HFF, &HFE, &H0, &H0
-        InitBOM boms(4), jpCodeUTF32BE, &H0, &H0, &HFE, &HFF
+        InitBOM boms(0), jpCodeUTF32LE, &HFF, &HFE, &H0, &H0
+        InitBOM boms(1), jpCodeUTF32BE, &H0, &H0, &HFE, &HFF
+        InitBOM boms(2), jpCodeUTF8, &HEF, &HBB, &HBF
+        InitBOM boms(3), jpCodeUTF16LE, &HFF, &HFE
+        InitBOM boms(4), jpCodeUTF16BE, &HFE, &HFF
     End If
     For i = 0 To [_jpcCount] - 1
         With boms(i)
