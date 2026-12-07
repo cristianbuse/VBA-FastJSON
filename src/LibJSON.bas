@@ -1373,6 +1373,7 @@ Public Function Serialize(ByRef jsonData As Variant _
     Dim i As Long
     Dim j As Long
     Dim obj As Object
+    Dim iDot As Integer
     '
     If indentSpaces > 0 Then
         beautify = True
@@ -1561,7 +1562,11 @@ Public Function Serialize(ByRef jsonData As Variant _
                                         ints.sa.pvData = StrPtr(.arrKeys(i))
                                         ints.sa.rgsabound0.cElements = Len(.arrKeys(i))
                                         For j = 0 To ints.sa.rgsabound0.cElements - 1
-                                            If numChar(ints.arr(j)) = 0 Then
+                                            iDot = ints.arr(j)
+                                            If iDot > ccBacktick Then 'e.g. U+066B, U+00B7, U+00A0
+                                                ints.arr(j) = ccDot
+                                                Exit For
+                                            ElseIf numChar(iDot) = 0 Then
                                                 ints.arr(j) = ccDot
                                                 Exit For
                                             End If
@@ -1809,7 +1814,11 @@ InsertNull: ep = epNull
                 ints.sa.pvData = StrPtr(encoded(epText).s)
                 ints.sa.rgsabound0.cElements = encoded(epText).sLen
                 For i = 0 To ints.sa.rgsabound0.cElements - 1
-                    If numChar(ints.arr(i)) = 0 Then
+                    iDot = ints.arr(i)
+                    If iDot > ccBacktick Then 'e.g. U+066B, U+00B7, U+00A0
+                        ints.arr(i) = ccDot
+                        Exit For
+                    ElseIf numChar(iDot) = 0 Then
                         ints.arr(i) = ccDot
                         Exit For
                     End If
