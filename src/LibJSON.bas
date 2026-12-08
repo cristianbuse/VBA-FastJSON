@@ -1539,7 +1539,7 @@ Public Function Serialize(ByRef jsonData As Variant _
                                         ints.sa.rgsabound0.cElements = Len(.arrKeys(i))
                                         For j = 0 To ints.sa.rgsabound0.cElements - 1
                                             iDot = ints.arr(j)
-                                            If iDot > ccBacktick Then 'e.g. U+066B, U+00B7, U+00A0
+                                            If iDot < ccSpace Or iDot > ccBacktick Then 'e.g. U+066B, U+00B7, U+00A0
                                                 ints.arr(j) = ccDot
                                                 Exit For
                                             ElseIf numChar(iDot) = 0 Then
@@ -1799,7 +1799,7 @@ InsertNull: ep = epNull
                 ints.sa.rgsabound0.cElements = encoded(epText).sLen
                 For i = 0 To ints.sa.rgsabound0.cElements - 1
                     iDot = ints.arr(i)
-                    If iDot > ccBacktick Then 'e.g. U+066B, U+00B7, U+00A0
+                    If iDot < ccSpace Or iDot > ccBacktick Then 'e.g. U+066B, U+00B7, U+00A0
                         ints.arr(i) = ccDot
                         Exit For
                     ElseIf numChar(iDot) = 0 Then
