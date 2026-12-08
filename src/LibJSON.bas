@@ -1149,8 +1149,15 @@ ErrorHandler:
     curr.sa.pvData = VarPtr(curr)
     If Err.Number = 9 Then
         Select Case ch
-            Case ccBackslash: If i > ub Then outError = "Incomplete escape" _
-                                        Else outError = "Invalid hex"
+            Case ccBackslash
+                Do While i <= ub
+                    i = i + 1
+                    If i > ub Then Exit Do
+                    If inChars(i) < ccZero Or inChars(i) > ccLowF Then Exit Do
+                    If cm.nibs(inChars(i)) < 0 Then Exit Do
+                Loop
+                If i > ub Then outError = "Incomplete escape" _
+                          Else: outError = "Invalid hex"
             Case ccLowF:  outError = "Expected 'false'"
             Case ccLowN:  outError = "Expected 'null'"
             Case ccLowT:  outError = "Expected 'true'"
