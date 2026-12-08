@@ -441,7 +441,7 @@ Public Function Parse(ByRef jsonText As Variant _
         ptrs.sa.pvData = ptrs.sa.pvData + pvDataOffset
         chars.sa.pvData = ptrs.arr(0) 'Data address
         sizeB = CLng(ptrs.arr(1) And &H7FFFFFFF)  '# of array elements
-        If vt = vbArray + vbInteger Then sizeB = sizeB * 2
+        If (vt And &H3FFF&) = vbArray + vbInteger Then sizeB = sizeB * 2
     Else
         GoTo UnexpectedInput
     End If
@@ -2352,7 +2352,7 @@ Public Function EncodeURI(ByRef dataUTF16LE As Variant _
         ptrs.sa.pvData = ptrs.sa.pvData + pvDataOffset
         chars.sa.pvData = ptrs.arr(0) 'Data address
         sizeW = CLng(ptrs.arr(1) And &H7FFFFFFF)  '# of array elements
-        If vt = vbArray + vbByte Then sizeW = sizeW \ 2
+        If (vt And &H3FFF&) = vbArray + vbByte Then sizeW = sizeW \ 2
     Else
         GoTo Clean
     End If
