@@ -1633,6 +1633,8 @@ Public Function Serialize(ByRef jsonData As Variant _
         Loop
         If vt = vbObject Then 'Do nothing - already handled
         ElseIf vt >= vbArray Then
+            If vt = vbArray + vbUserDefinedType Then GoTo InsertNull
+            '
             ptrs.sa.pvData = vars.sa.pvData + pOffset
             If ptrs.arr(0) = NullPtr Then GoTo InsertNull 'Uninitialized
             ptrs.sa.pvData = ptrs.arr(0) 'SAFEARRAY address
@@ -1675,7 +1677,7 @@ Public Function Serialize(ByRef jsonData As Variant _
                             .firstKeyPtr = VarPtr(.arrItems(0))
                             j = bounds.rgsabound(0).lLbound
                             bounds.rgsabound(0).lLbound = 0
-                            If vt = vbArray + vbObject Then
+                            If vt = vbArray + vbObject Or vt = vbArray + vbDataObject Then
                                 For i = 0 To .ub
                                     Set .arrItems(i) = vars.arr(0)(i)
                                 Next i
