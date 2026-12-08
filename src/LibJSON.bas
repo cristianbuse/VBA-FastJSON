@@ -1547,8 +1547,13 @@ Public Function Serialize(ByRef jsonData As Variant _
                                                 Exit For
                                             End If
                                         Next j
-                                        If j = 0 Then 'Windows "Display leading zeros: .7"
+                                        'Handle Windows "Display leading zeros: .7"
+                                        If j = 0 Then
                                             .arrKeys(i) = "0" & .arrKeys(i)
+                                        ElseIf j = 1 Then
+                                            If ints.arr(0) = ccMinus Then
+                                                .arrKeys(i) = "-0" & Mid$(.arrKeys(i), 2)
+                                            End If
                                         End If
                                         ints.sa.rgsabound0.cElements = 1
                                     End If
@@ -1802,9 +1807,16 @@ InsertNull: ep = epNull
                         Exit For
                     End If
                 Next i
-                If i = 0 Then 'Windows "Display leading zeros: .7"
+                '
+                'Handle Windows "Display leading zeros: .7"
+                If i = 0 Then
                     encoded(epText).s = "0" & encoded(epText).s
                     encoded(epText).sLen = encoded(epText).sLen + 1
+                ElseIf i = 1 Then
+                    If ints.arr(0) = ccMinus Then
+                        encoded(epText).s = "-0" & Mid$(encoded(epText).s, 2)
+                        encoded(epText).sLen = encoded(epText).sLen + 1
+                    End If
                 End If
                 ints.sa.rgsabound0.cElements = 1
             End If
