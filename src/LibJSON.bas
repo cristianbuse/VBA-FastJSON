@@ -1489,8 +1489,8 @@ Public Function Serialize(ByRef jsonData As Variant _
                             End If
                             If vtKey = vbString Then
                                 lastFound = i
-                            ElseIf vtKey = vbNull Or vtKey = vbDataObject _
-                                                  Or vtKey > vbLongLong Then
+                            ElseIf vtKey <= vbNull Or vtKey = vbDataObject _
+                                                   Or vtKey > vbLongLong Then
                                 If failIfNonTextKeys Then
                                     outError = "Invalid key data type"
                                     GoTo Clean
