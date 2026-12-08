@@ -1069,7 +1069,7 @@ Private Function ParseChars(ByRef inChars() As Integer _
                     If buff.arr(j - 1) <> ccZero Then Exit Do
                     j = j - 1
                 Loop
-                If cm.toType(buff.arr(j - 1)) = numDigit Then j = j - 1
+                If buff.arr(j - 1) <> chDot Then j = j - 1
             End If
             '
             v = Left$(sBuff, j + 1)
