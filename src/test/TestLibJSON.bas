@@ -1165,8 +1165,8 @@ Private Function AreEqual(ByVal v1 As Variant, ByVal v2 As Variant) As Boolean
                 If Not AreEqual(v1(i), v2(i)) Then Exit Function
             Next i
             AreEqual = True
-        ElseIf TypeOf v2 Is Dictionary Then
-            If Not TypeOf v1 Is Dictionary Then Exit Function
+        ElseIf TypeOf v1 Is Dictionary Then
+            If Not TypeOf v2 Is Dictionary Then Exit Function
             If v1.Count <> v2.Count Then Exit Function
             '
             Dim k As Variant
