@@ -47,6 +47,16 @@ For more details see [Serializer documentation](https://github.com/cristianbuse/
 - supports encoding: ```UTF8```, ```UTF16LE``` (default), ```UTF16BE```, ```UTF32LE```, ```UTF32BE```
 - does not throw errors
 
+## JSON Editor UI
+
+For more details see [CustomJsonEditor documentation](CustomJsonEditor.md).
+
+```src/CustomJsonEditor.cls``` is an optional, standalone native MSForms JSON viewer and editor built directly on ```LibJSON.bas```:
+- three synchronized views: **Tree-Grid**, **Table-Grid** (with nested drill-down, multi-column sorting, and column filtering), and **Raw JSON** (live validation, Pretty / Minify)
+- inline value editing, type conversion picker, right-click context menus, search, JSONPath breadcrumbs, and 32-step Undo / Redo
+- **Read-Only** mode and **Schema Enforcement** (JSON Schema subset with inline Enum Picker, plus one-call template inference via ```LockSchemaFromData```)
+- try it immediately with [VBA-FastJSON_UI Demo.xlsm](VBA-FastJSON_UI%20Demo.xlsm), or import the standalone demo modules from [src/demo](src/demo)
+
 ## Testing
 
 Download the [latest release](https://github.com/cristianbuse/VBA-FastJSON/releases/latest), extract and import the ```TestLibJSON.bas``` module into your project. Run ```RunAllJSONTests``` method. On failure, execution will stop on the first failed ```Assert```.
