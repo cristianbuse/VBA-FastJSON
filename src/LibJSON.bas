@@ -489,8 +489,11 @@ Public Function Parse(ByRef jsonText As Variant _
     jOptions.failIfLoneSurrogate = failIfLoneSurrogate
     jOptions.maxDepth = maxNestingDepth 'Negative numbers will allow 0 depth
     '
+    Dim bomCharOffset As Long
+    If bomCode = jpCodeUTF16LE Or bomCode = jpCodeUTF16BE Then bomCharOffset = 1
+    '
     Parse.IsValid = ParseChars(chars.arr, jOptions, Parse.Value, Parse.Error _
-                                                               , Parse.Position)
+                                                  , Parse.Position, bomCharOffset)
 Clean:
     chars.sa.rgsabound0.cElements = 0: chars.sa.pvData = NullPtr
     bytes.sa.rgsabound0.cElements = 0: bytes.sa.pvData = NullPtr
@@ -802,6 +805,7 @@ Private Function ParseChars(ByRef inChars() As Integer _
                           , ByRef v As Variant _
                           , ByRef outError As String _
                           , ByRef outPosition As Long _
+                          , Optional ByVal bomCharOffset As Long = 0 _
                           , Optional ByVal vMissing As Variant) As Boolean
     Static cm As CharacterMap
     Static buff As IntegerAccessor
@@ -980,25 +984,21 @@ Private Function ParseChars(ByRef inChars() As Integer _
             Dim hasExp As Boolean:      hasExp = False
             Dim ct As CharType
             Dim prevCT As CharType
-            #If Windows Then 'To decide when to use CDec
-                Dim isExpNeg As Boolean:  isExpNeg = False
-                Dim preDotDigits As Long: preDotDigits = 0
-                Dim leadZeroes As Long:   leadZeroes = 0
-                Dim sigDigits As Long:    sigDigits = 0
-                Dim trailZeroes As Long:  trailZeroes = 0
-                Dim expValue As Long:     expValue = 0
-            #End If
+            Dim isExpNeg As Boolean:    isExpNeg = False
+            Dim preDotDigits As Long:   preDotDigits = 0
+            Dim leadZeroes As Long:     leadZeroes = 0
+            Dim sigDigits As Long:      sigDigits = 0
+            Dim trailZeroes As Long:    trailZeroes = 0
+            Dim expValue As Long:       expValue = 0
             '
             j = 0
             buff.arr(j) = ch
             hasLeadZero = (ch = ccZero)
             ct = cm.toType(ch)
-            #If Windows Then
-                If ct = numDigit Then
-                    preDotDigits = 1
-                    If hasLeadZero Then leadZeroes = 1 Else sigDigits = 1
-                End If
-            #End If
+            If ct = numDigit Then
+                preDotDigits = 1
+                If hasLeadZero Then leadZeroes = 1 Else sigDigits = 1
+            End If
             For i = i + 1 To ub
                 prevCT = ct
                 ch = inChars(i)
@@ -1010,23 +1010,21 @@ Private Function ParseChars(ByRef inChars() As Integer _
                     End If
                     'Only a 0 straight after a leading minus can be a leading zero
                     hasLeadZero = (j = 0) And (prevCT = numSign) And (ch = ccZero)
-                    #If Windows Then
-                        If hasExp Then 'Clamped: only needed for the magnitude test
-                            If expValue < 100000 Then
-                                expValue = expValue * 10 + ch - ccZero
-                            End If
-                        Else
-                            If Not hasDot Then preDotDigits = preDotDigits + 1
-                            If ch <> ccZero Then
-                                sigDigits = sigDigits + trailZeroes + 1
-                                trailZeroes = 0
-                            ElseIf sigDigits = 0 Then
-                                leadZeroes = leadZeroes + 1
-                            Else
-                                trailZeroes = trailZeroes + 1
-                            End If
+                    If hasExp Then 'Clamped: only needed for the magnitude test
+                        If expValue < 100000 Then
+                            expValue = expValue * 10 + ch - ccZero
                         End If
-                    #End If
+                    Else
+                        If Not hasDot Then preDotDigits = preDotDigits + 1
+                        If ch <> ccZero Then
+                            sigDigits = sigDigits + trailZeroes + 1
+                            trailZeroes = 0
+                        ElseIf sigDigits = 0 Then
+                            leadZeroes = leadZeroes + 1
+                        Else
+                            trailZeroes = trailZeroes + 1
+                        End If
+                    End If
                 ElseIf ch = ccDot Then
                     If prevCT <> numDigit Or hasDot _
                                           Or hasExp Then GoTo Unexpected
@@ -1039,9 +1037,7 @@ Private Function ParseChars(ByRef inChars() As Integer _
                     hasLeadZero = False
                 ElseIf ct = numSign Then
                     If prevCT <> numExp Then GoTo Unexpected
-                    #If Windows Then
-                        isExpNeg = (ch = ccMinus)
-                    #End If
+                    isExpNeg = (ch = ccMinus)
                 ElseIf prevCT = numDot Then
                     Err.Raise 5, , "Trailing dots are not allowed"
                 ElseIf prevCT = numExp Or prevCT = numSign Then
@@ -1063,16 +1059,19 @@ Private Function ParseChars(ByRef inChars() As Integer _
             Next i
             If ct > numDigit Then Err.Raise 5, , "Expected digit"
             '
-            If buff.arr(j) = ccZero And hasDot And Not hasExp Then
-                'Remove trailing zeroes
-                Do While j > 0
-                    If buff.arr(j - 1) <> ccZero Then Exit Do
-                    j = j - 1
-                Loop
-                If buff.arr(j - 1) <> chDot Then j = j - 1
-            End If
-            '
-            v = Left$(sBuff, j + 1)
+            If sigDigits = 0 Then
+                v = 0#
+            Else
+                If buff.arr(j) = ccZero And hasDot And Not hasExp Then
+                    'Remove trailing zeroes
+                    Do While j > 0
+                        If buff.arr(j - 1) <> ccZero Then Exit Do
+                        j = j - 1
+                    Loop
+                    If buff.arr(j - 1) <> chDot Then j = j - 1
+                End If
+                '
+                v = Left$(sBuff, j + 1)
             #If Mac Then
                 v = CDbl(v)
             #Else
@@ -1090,6 +1089,7 @@ Private Function ParseChars(ByRef inChars() As Integer _
                     v = CDbl(v)
                 End If
             #End If
+            End If
             wasValue = True
             i = i - 1
         Else 'Check for literal: false, null, true
@@ -1169,7 +1169,7 @@ ErrorHandler:
     Else
         outError = Err.Description
     End If
-    outPosition = i + 1
+    outPosition = i + 1 + bomCharOffset
     If i > ub Then
         outError = outError & " at end of JSON input"
     Else
@@ -1322,8 +1322,8 @@ Public Function Serialize(ByRef jsonData As Variant _
                         , Optional ByRef outError As String) As String
     Const dateF As String = "yyyy-mm-dd hh\:nn\:ss"
     Const dateFStr As String = "\""yyyy-mm-dd hh\:nn\:ss\"""
-    Const maxBit As Long = &H40000000
-    Const maxBuf As Long = &H7FFFFFFF
+    Const maxBit As Long = &H20000000
+    Const maxBuf As Long = &H3FFFFFFF
     Const errMissing As Long = &H80020004
     Const initLevels As Long = 16
     Const maxIndent As Long = 16
@@ -1358,6 +1358,7 @@ Public Function Serialize(ByRef jsonData As Variant _
     Dim obj As Object
     Dim iDot As Integer
     '
+    outError = vbNullString
     If indentSpaces > 0 Then
         beautify = True
         If indentSpaces > maxIndent Then indentSpaces = maxIndent
@@ -1461,9 +1462,23 @@ Public Function Serialize(ByRef jsonData As Variant _
                 Else 'Try 'ToSerializable' via late-binding
                     On Error Resume Next
                     Assign levels(depth).vSerializable, vars.arr(0).ToSerializable
-                    isSerializable = (Err.Number = 0)
+                    Dim serErrNum As Long: serErrNum = Err.Number
+                    Dim serErrDesc As String: serErrDesc = Err.Description
                     On Error GoTo 0
-                    If Not isSerializable Then GoTo InsertNull
+                    'Restore Static state in case ToSerializable re-entered Serialize
+                    vars.sa.rgsabound0.cElements = 1
+                    ptrs.sa.rgsabound0.cElements = 1
+                    ints.sa.rgsabound0.cElements = 1
+                    encoded(epLBrace).sLen = commaLen
+                    encoded(epLBracket).sLen = commaLen
+                    If serErrNum = 0 Then
+                        isSerializable = True
+                    ElseIf serErrNum = 438 Then 'Object does not implement ToSerializable
+                        GoTo InsertNull
+                    Else
+                        outError = "ToSerializable failed (" & serErrNum & "): " & serErrDesc
+                        GoTo Clean
+                    End If
                 End If
             End If
             '
@@ -1637,6 +1652,9 @@ Public Function Serialize(ByRef jsonData As Variant _
             '
             ptrs.sa.pvData = vars.sa.pvData + pOffset
             If ptrs.arr(0) = NullPtr Then GoTo InsertNull 'Uninitialized
+            fv.vt = vt
+            fv.ptrs(0) = ptrs.arr(0)
+            vars.sa.pvData = VarPtr(fv) 'Pin before ReDim Preserve levels can move vSerializable
             ptrs.sa.pvData = ptrs.arr(0) 'SAFEARRAY address
             '
             depth = depth + 1
@@ -1721,8 +1739,8 @@ InsertNull: ep = epNull
                                    + currentIndent + 1
                     If i > buff.Limit Then
                         j = buff.Limit
-                        If i And maxBit Then buff.Limit = maxBuf _
-                                        Else buff.Limit = i * 2
+                        If i >= maxBit Then buff.Limit = i _
+                                       Else buff.Limit = i * 2
                         buff.Text = buff.Text & Space$(buff.Limit - j)
                     End If
                     If currentIndent > 0 Then
@@ -1836,7 +1854,7 @@ InsertNull: ep = epNull
             i = buff.Index + encoded(ep).sLen + currentIndent
             If i + commaLen > buff.Limit Then 'Increase buffer capacity
                 j = buff.Limit
-                If i And maxBit Then buff.Limit = maxBuf Else buff.Limit = i * 2
+                If i >= maxBit Then buff.Limit = maxBuf Else buff.Limit = i * 2
                 buff.Text = buff.Text & Space$(buff.Limit - j)
             End If
             If beautify Then

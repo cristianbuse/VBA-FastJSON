@@ -25,6 +25,7 @@ Private Const dQuoteB As Byte = &H22
 Public Sub RunAllJSONTests()
     RunAllJSONParseTests
     RunAllJSONSerializeTests
+    TestEncodeURI
 End Sub
 
 'Test compliance with RFC 8259: https://www.rfc-editor.org/rfc/rfc8259
@@ -50,6 +51,7 @@ Public Sub RunAllJSONParseTests()
     TestParseMiscInvalid
     TestParseNumberValid
     TestParseNumberValidLargeExponent
+    TestParseNumberZeroLargeExponent
     TestParseNumberInvalid
     TestParseNumberInvalidLargeExponent
     TestParseStringValid
@@ -58,6 +60,7 @@ Public Sub RunAllJSONParseTests()
     TestParseStringInvalidEscape
     TestParseStringLoneSurrogates
     TestParseStringInvalidUTF8
+    TestParseBOMErrorPosition
     Debug.Print "Finished running parser tests at " & Now()
 End Sub
 
@@ -499,8 +502,41 @@ Private Sub TestParseNumberValidLargeExponent()
     Debug.Assert Parse("[-0.0000000000000000000000000001]").Value(1) = -1E-28
     Debug.Assert Parse("[0.1E000100]").Value(1) = 1E+99
     Debug.Assert Parse("[0.1E+00100]").Value(1) = 1E+99
-    Debug.Assert Parse("-1234567890123456789012345678901234567890").Value - -1.23456789012346E+39 < 1E+25
-    Debug.Assert Parse("1234567890123456789012345678901234567890").Value - 1.23456789012346E+39 < 1E+25
+    Debug.Assert Abs(Parse("-1234567890123456789012345678901234567890").Value - -1.23456789012346E+39) < 1E+25
+    Debug.Assert Abs(Parse("1234567890123456789012345678901234567890").Value - 1.23456789012346E+39) < 1E+25
+End Sub
+
+Private Sub TestParseNumberZeroLargeExponent()
+    Dim res As ParseResult
+    Dim e As Long
+    '
+    res = Parse("0E-286")
+    Debug.Assert res.IsValid
+    If res.IsValid Then Debug.Assert res.Value = 0
+    res = Parse("-0E-286")
+    Debug.Assert res.IsValid
+    If res.IsValid Then Debug.Assert res.Value = 0
+    res = Parse("0.0E280")
+    Debug.Assert res.IsValid
+    If res.IsValid Then Debug.Assert res.Value = 0
+    res = Parse("0.000e-300")
+    Debug.Assert res.IsValid
+    If res.IsValid Then Debug.Assert res.Value = 0
+    res = Parse("0e400")
+    Debug.Assert res.IsValid
+    If res.IsValid Then Debug.Assert res.Value = 0
+    res = Parse("0E-400")
+    Debug.Assert res.IsValid
+    If res.IsValid Then Debug.Assert res.Value = 0
+    res = Parse("[0E-300, 0E-280, -0.0e309]")
+    Debug.Assert res.IsValid
+    If res.IsValid Then Debug.Assert Serialize(res.Value) = "[0,0,0]"
+    '
+    For e = -400 To 400 Step 25
+        res = Parse("0E" & CStr(e))
+        Debug.Assert res.IsValid
+        If res.IsValid Then Debug.Assert res.Value = 0
+    Next e
 End Sub
 
 Private Sub TestParseNumberInvalidLargeExponent()
@@ -788,6 +824,16 @@ Private Sub TestParseStringInvalidUTF8()
 #End If
 End Sub
 
+Private Sub TestParseBOMErrorPosition()
+    Dim rNoBom As ParseResult
+    Dim rBom As ParseResult
+    '
+    rNoBom = Parse("[x]")
+    rBom = Parse(ChrW$(&HFEFF) & "[x]")
+    Debug.Assert Not rNoBom.IsValid And rNoBom.Position = 2
+    Debug.Assert Not rBom.IsValid And rBom.Position = 3
+End Sub
+
 Public Sub RunAllJSONSerializeTests()
     TestSerializePrimitive
     TestSerializeNested
@@ -799,6 +845,12 @@ Public Sub RunAllJSONSerializeTests()
     TestSerializeCircularRef
     TestSerializeCodePage
     TestSerializeMultiDimensionalArrays
+    TestSerializeOutErrorCleared
+    TestSerializeToSerializableBasic
+    TestSerializeToSerializableReentrant
+    TestSerializeToSerializableDeepArray
+    TestSerializeToSerializableError
+    TestSerializeLongString
     Debug.Print "Finished running serializer tests at " & Now()
 End Sub
 
@@ -1113,6 +1165,14 @@ Private Sub TestSerializeCodePage()
     Debug.Assert Serialize(ChrW$(&HDADA), escapeNonASCII:=False, jpCode:=jpCodeUTF8) = ChrW$(&HEF22) & ChrW$(&HBDBF) & ChrB(&H22) '0x22 being "
     Debug.Assert Serialize(ChrW$(&HDFAA), escapeNonASCII:=False, jpCode:=jpCodeUTF8) = ChrW$(&HEF22) & ChrW$(&HBDBF) & ChrB(&H22)
     Debug.Assert Serialize(ChrW$(&HD888) & ChrW$(&H1234), escapeNonASCII:=False, jpCode:=jpCodeUTF8) = ChrW$(&HEF22) & ChrW$(&HBDBF) & ChrW$(&H88E1) & ChrW$(&H22B4)
+    '
+    'UTF-16BE serialization round-trip
+    Dim sBE As String
+    Dim resBE As ParseResult
+    sBE = Serialize(Dictionary("k", "abc" & ChrW$(&H20AC)), escapeNonASCII:=False, jpCode:=jpCodeUTF16BE)
+    resBE = Parse(sBE, jpCode:=jpCodeUTF16BE)
+    Debug.Assert resBE.IsValid
+    Debug.Assert resBE.Value("k") = "abc" & ChrW$(&H20AC)
 End Sub
 
 Private Sub TestSerializeMultiDimensionalArrays()
@@ -1145,6 +1205,147 @@ Private Sub TestSerializeMultiDimensionalArrays()
     '
     Debug.Assert Serialize(arr2D) = "[[1,2],[3,4],[5,6]]"
     Debug.Assert Serialize(arr3D) = "[[[1,2,3,4],[5,6,7,8]],[[9,10,11,12],[13,14,15,16]]]"
+End Sub
+
+Private Sub TestSerializeOutErrorCleared()
+    Dim errText As String
+    Dim res As String
+    '
+    res = Serialize(New Collection, jpCode:=9999, outError:=errText)
+    Debug.Assert res = vbNullString
+    Debug.Assert LenB(errText) > 0
+    '
+    res = Serialize(1, outError:=errText)
+    Debug.Assert res = "1"
+    Debug.Assert errText = vbNullString
+End Sub
+
+'General ToSerializable coverage (scalar, Dictionary, Collection, nested, circular ref)
+Private Sub TestSerializeToSerializableBasic()
+    Dim m As TestSerializableMock
+    Dim nested As TestSerializableMock
+    Dim errText As String
+    Dim res As String
+    '
+    Set m = New TestSerializableMock
+    m.Mode = 0
+    m.Payload = 42
+    Debug.Assert Serialize(m) = "42"
+    '
+    Set m.Payload = Dictionary("a", 1, "b", True)
+    Debug.Assert Serialize(m) = "{""a"":1,""b"":true}"
+    '
+    Set nested = New TestSerializableMock
+    nested.Mode = 0
+    nested.Payload = "inner"
+    Set m.Payload = Collection(nested, 99)
+    Debug.Assert Serialize(m) = "[""inner"",99]"
+    '
+    m.Mode = 5 'Circular self-reference
+    Debug.Assert Serialize(m) = "null"
+    res = Serialize(m, failIfCircularRef:=True, outError:=errText)
+    Debug.Assert res = vbNullString And LenB(errText) > 0
+End Sub
+
+Private Sub TestSerializeToSerializableReentrant()
+    Dim m As TestSerializableMock
+    Dim res As String
+    '
+    Set m = New TestSerializableMock
+    m.Mode = 1
+    m.ReenterIndent = 2
+    res = Serialize(m)
+    Debug.Assert res = """[\r\n  1,\r\n  2\r\n]"""
+    res = Serialize(Collection(m, Array(3, 4)), indentSpaces:=0)
+    Debug.Assert res = "[""[\r\n  1,\r\n  2\r\n]"",[3,4]]"
+End Sub
+
+Private Sub TestSerializeToSerializableDeepArray()
+    Dim depths As Variant: depths = Array(14, 15, 28, 29)
+    Dim dIdx As Long, nElems As Long, iter As Long, k As Long
+    Dim junk(0 To 31) As String
+    Dim res As String
+    '
+    For dIdx = LBound(depths) To UBound(depths)
+        Dim dep As Long: dep = depths(dIdx)
+        For nElems = 50 To 62
+            For iter = 1 To 15
+                Dim leaf As TestSerializableMock: Set leaf = New TestSerializableMock
+                leaf.Mode = 2
+                leaf.ElemCount = nElems
+                Dim rootC As Collection: Set rootC = New Collection
+                Dim curC As Collection: Set curC = rootC
+                For k = 1 To dep - 1
+                    Dim nxtC As Collection: Set nxtC = New Collection
+                    curC.Add nxtC
+                    Set curC = nxtC
+                Next k
+                curC.Add leaf
+                junk(iter And 31) = String$((iter * 73) Mod 4096 + 64, "X")
+                res = Serialize(rootC)
+                Debug.Assert InStr(1, res, "[1,2,3,", vbBinaryCompare) > 0
+            Next iter
+        Next nElems
+    Next dIdx
+    '2D Long() at depth 15
+    Dim leaf2D As TestSerializableMock: Set leaf2D = New TestSerializableMock
+    leaf2D.Mode = 3
+    Dim r2D As Collection: Set r2D = New Collection
+    Dim c2D As Collection: Set c2D = r2D
+    For k = 1 To 14
+        Dim n2D As Collection: Set n2D = New Collection
+        c2D.Add n2D
+        Set c2D = n2D
+    Next k
+    c2D.Add leaf2D
+    res = Serialize(r2D)
+    Debug.Assert InStr(1, res, "[[1,2,3],[4,5,6]]", vbBinaryCompare) > 0
+End Sub
+
+Private Sub TestSerializeToSerializableError()
+    Dim m As TestSerializableMock
+    Dim errText As String
+    Dim res As String
+    '
+    Set m = New TestSerializableMock
+    m.Mode = 4
+    m.ErrCode = 9999
+    errText = vbNullString
+    res = Serialize(m, outError:=errText)
+    Debug.Assert LenB(errText) > 0
+End Sub
+
+Private Sub TestSerializeLongString()
+    Dim errText As String
+    Dim res As String
+#If x64 Then
+    Dim big As String: big = String$(90000000, "a")
+    res = Serialize(big, outError:=errText)
+    Debug.Assert Len(res) = 90000002
+    Debug.Assert errText = vbNullString
+#Else
+    Dim big32 As String: big32 = String$(10000000, "a")
+    res = Serialize(big32, outError:=errText)
+    Debug.Assert Len(res) = 10000002
+    Debug.Assert errText = vbNullString
+#End If
+End Sub
+
+Public Sub TestEncodeURI()
+    Debug.Assert EncodeURI(vbNullString) = vbNullString
+    Debug.Assert EncodeURI("AZaz09-._~") = "AZaz09-._~"
+    Debug.Assert EncodeURI("hello world") = "hello%20world"
+    Debug.Assert EncodeURI("hello world", spaceAsPlus:=True) = "hello+world"
+    Debug.Assert EncodeURI("hello world", spaceAsPlus:=False) = "hello%20world"
+    Debug.Assert EncodeURI("a=1&b=2/3?c#d+e%f") = "a%3D1%26b%3D2%2F3%3Fc%23d%2Be%25f"
+    Debug.Assert EncodeURI("!*'()") = "%21%2A%27%28%29"
+    Debug.Assert EncodeURI(ChrW$(&HE9)) = "%C3%A9" 'e-acute
+    Debug.Assert EncodeURI(ChrW$(&H20AC)) = "%E2%82%AC" 'Euro sign
+    Debug.Assert EncodeURI(ChrW$(&HD83D) & ChrW$(&HDE0A)) = "%F0%9F%98%8A" 'U+1F60A
+    Debug.Assert EncodeURI(ChrW$(&HD800)) = "%EF%BF%BD" 'Lone high surrogate -> U+FFFD
+    Debug.Assert EncodeURI(ChrW$(&HDFFF)) = "%EF%BF%BD" 'Lone low surrogate -> U+FFFD
+    Debug.Assert EncodeURI(ChrW$(&H0) & ChrW$(&HF)) = "%00%0F"
+    Debug.Print "Finished running EncodeURI tests at " & Now()
 End Sub
 
 '*******************************************************************************

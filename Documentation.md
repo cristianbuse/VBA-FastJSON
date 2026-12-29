@@ -25,7 +25,7 @@
 - [RFC 8259](https://datatracker.ietf.org/doc/html/rfc8259) compliant
 - memory-efficient, non-recursive implementation - avoids 'Out of stack space' for deep nesting
 - fast, for a native implementation 
-- automatic encoding detection and conversion. Supports: ```UTF8```, ```UTF16LE```, ```UTF16BE```, ```UTF32LE```, ```UTF32BE```
+- automatic encoding detection and conversion. Supports: ```UTF8```, ```UTF16LE```, ```UTF16BE```, and ```UTF32LE``` / ```UTF32BE``` (Mac only)
 - various extensions via the available parameters - see below
 - json input can be a ```String``` or a one-dimensional array of ```Byte()``` or ```Integer()``` type
 - input is parsed in place without making any copies
@@ -99,12 +99,12 @@ The optional ```jpCode``` is by default set to ```jpCodeAutoDetect```. This impl
 - ```UTF8```
 - ```UTF16LE```
 - ```UTF16BE```
-- ```UTF32LE```
-- ```UTF32BE```
+- ```UTF32LE``` *(Mac only)*
+- ```UTF32BE``` *(Mac only)*
 
 The input ```jsonText``` will be automatically converted to ```UTF16LE``` and parsed accordingly. This should be convenient for most users as it avoids the need for additional conversion tools. Just a note - if users are in need of such tools for other non-json tasks, then it is recommended to use the excellent [VBA-StringTools](https://github.com/guwidoe/VBA-StringTools) library.
 
-Testing shows that the encoding auto detection in this repository is reliable. However, the user has the ability to force the parser to treat the input ```jsonText``` as a particular encoding e.g. ```Parse json, jpCodeUTF8```, using the available ```JsonPageCode``` enum. This can be useful if the same encoding is always expected under a specific scenario.
+Testing shows that the encoding auto detection in this repository is reliable for valid JSON inputs. However, because ```Parse``` also accepts raw UTF-8 bytes stored inside a VBA ```String```, an invalid non-Latin UTF-16 ```String``` whose first character consists of two ASCII bytes (e.g. ```ChrW$(&H3131)```, bytes ```31 31```) will be auto-detected as UTF-8 (```11```). The user has the ability to force the parser to treat the input ```jsonText``` as a particular encoding e.g. ```Parse json, jpCodeUTF16LE``` or ```Parse json, jpCodeUTF8```, using the available ```JsonPageCode``` enum. This is recommended when parsing untrusted native VBA ```String``` inputs or whenever the encoding is known in advance.
 
 #### Trailing comma
 
@@ -141,7 +141,7 @@ If ```failIfBOMDetected = True``` then parsing fails if BOM is detected at the b
 
 #### Invalid byte sequence
 
-Please note that ```failIfInvalidByteSequence``` only has effect if conversion is needed (e.g. UTF8 to UTF16LE). For UTF16LE inputs, this does nothing. This is because the APIs used to convert between encodings (```iconv``` on Mac and ```MultiByteToWideChar``` on Windows) will either error out or replace the invalid byte sequences with a replacement character.
+Please note that ```failIfInvalidByteSequence``` only has effect if conversion is needed (e.g. UTF8 to UTF16LE). For UTF16LE and UTF16BE inputs, this does nothing and any incomplete trailing odd byte is ignored (matching VBA's ```Len``` behaviour). This is because the APIs used to convert between encodings (```iconv``` on Mac and ```MultiByteToWideChar``` on Windows) will either error out or replace the invalid byte sequences with a replacement character.
 
 By default (```failIfInvalidByteSequence = False```), each invalid byte sequence / unit is replaced with ```U+FFFD``` replacement character e.g. ```0x22FF22``` (UTF8) will return a ```0xFFFD``` string. See approach [3](https://unicode.org/review/pr-121.html).
 
@@ -178,7 +178,7 @@ This option is in place to avoid application crashes and allow full user control
 - detects circular object references
 - can sort keys
 - supports multi-dimensional arrays, row-wise
-- supports encoding: ```UTF8```, ```UTF16LE``` (default), ```UTF16BE```, ```UTF32LE```, ```UTF32BE```
+- supports encoding: ```UTF8```, ```UTF16LE``` (default), ```UTF16BE```, and ```UTF32LE``` / ```UTF32BE``` (Mac only)
 
 Does not throw errors. It can only fail in the following scenarios:
 1. A non-text key is found and ```failIfNonTextKeys``` is set to ```True``` (default is ```False```)
@@ -198,6 +198,8 @@ Input data can be any of the following:
 - ```vbError``` or ```vbDate``` are simply converted to ```vbString```
 
 Please note input ```String```(s) must be ```UTF16LE``` regardless if nested or not.
+
+Please also note that ```Double``` and ```Single``` values are formatted via VBA's ```CStr```, which outputs up to 15 significant digits for ```Double``` and 7 for ```Single``` (exact IEEE-754 round-trips can require up to 17 and 9 digits respectively). Numbers with more than 15 significant digits that come from ```Parse``` on Windows are stored as ```Decimal``` (and ```LongLong``` on 64-bit), which serialize with full precision.
 
 Invalid data types (direct or nested) are replaced with ```Null```:
 - ```Empty```
@@ -272,6 +274,8 @@ The combination of ```forceKeysToText``` and ```failIfNonTextKeys``` provides go
 | ```False```     | ```True```        | Function fails if a non-text key is found |
 | ```True```      | ```False```       | All keys of ```vbError```, ```vbDate```, ```vbBoolean``` or number data types are converted to ```String```. Keys that cannot be converted are ignored / skipped e.g. UDT |
 | ```True```      | ```True```        | All keys of ```vbError```, ```vbDate```, ```vbBoolean``` or number data types are converted to ```String```. Function only fails if there are non-text keys that cannot be converted e.g. UDT.  In this scenario, the function returns ```vbNullString``` while also returning an appropriate error message via the ```Optional ByRef outError As String``` |
+
+Please note that when ```forceKeysToText = True```, converted keys are not deduplicated against existing text keys—if a dictionary contains colliding keys such as ```1``` and ```"1"```, both are written as ```"1"``` (duplicated keys in the resulting JSON).
 
 #### Circular references
 
