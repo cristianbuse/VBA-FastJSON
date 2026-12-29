@@ -91,10 +91,10 @@ Private Const INDENT_STEP_PT As Single = 13.5!
 Private Const CHEVRON_W_PT As Single = 11.25!
 Private Const MAX_PARSE_DEPTH As Long = 128
 Private Const MAX_TABLE_COLS As Long = 64
-Private Const MAX_UNDO_STEPS As Long = 32
+Private Const MAX_UNDO_STEPS As Long = 33
 Private Const TOOL_PILL_COUNT As Long = 6
 Private Const BREADCRUMB_MAX_SEGS As Long = 14
-Private Const CTX_MENU_MAX_ITEMS As Long = 28
+Private Const CTX_MENU_MAX_ITEMS As Long = 40
 Private Const TYPE_MENU_ITEMS As Long = 6
 Private Const ENUM_MENU_MAX_ITEMS As Long = 512
 Private Const RAW_LIVE_VALIDATE_MAX_CHARS As Long = 65536
@@ -293,6 +293,9 @@ Private Type EditModeState
     fieldKey As String
     IsSparseCell As Boolean
     isKeyEdit As Boolean
+    IsSeeded As Boolean
+    OrigText As String
+    BoxText As String
 End Type
 
 Private Type UndoSnapshot
@@ -300,11 +303,13 @@ Private Type UndoSnapshot
     SelectedPath As String
     ScopePath As String
     ViewMode As jeViewMode
+    ExpandMap As String
 End Type
 
 Private Type SchemaNode
     TypeMask As SchemaTypeMask
     IsInteger As Boolean
+    IsFalseSchema As Boolean
     propKey As String
     IsRequired As Boolean
     IsReadOnly As Boolean
@@ -350,6 +355,7 @@ Private Type SchemaBackup
     HasSchema As Boolean
     errMsg As String
     errPath As String
+    ignoredKw As String
 End Type
 
 '===============================================================================
@@ -545,6 +551,10 @@ Private m_schemaRootIdx As Long
 Private m_hasSchema As Boolean
 Private m_schemaError As String
 Private m_schemaErrorPath As String
+Private m_schemaIgnoredKeywords As String
+Private m_lastActionError As String
+Private m_lastActionErrorPath As String
+Private m_importTruncated As Boolean
 
 ' Row Pool
 Private m_pool() As PoolRowSlot
@@ -597,6 +607,7 @@ Private m_tblRowCount As Long
 Private m_tblRowCap As Long
 Private m_tblIsObjectPropTable As Boolean
 Private m_tblIsPrimitiveArray As Boolean
+Private m_tblColsCapped As Boolean
 Private m_tblSortRules() As TableSortRule
 Private m_tblSortCount As Long
 Private m_tblColFilters() As TableColFilter
@@ -671,6 +682,9 @@ Private m_updateDepth As Long
 Private m_dirtyProjection As Boolean
 Private m_dirtyLayout As Boolean
 Private m_dirtyViewport As Boolean
+Private m_batchDirty As Boolean
+Private m_batchUndo As Boolean
+Private m_batchStructChg As Boolean
 
 Private m_showToolbar As Boolean
 Private m_toolbarItems As jeToolbarItems
@@ -936,6 +950,14 @@ End Sub
 Public Sub EndUpdate()
     If m_updateDepth > 0 Then m_updateDepth = m_updateDepth - 1
     If m_updateDepth > 0 Then Exit Sub
+    m_batchUndo = False
+    If m_batchDirty Then
+        m_batchDirty = False
+        Dim bs As Boolean: bs = m_batchStructChg
+        m_batchStructChg = False
+        AfterAstMutated -1, bs
+        Exit Sub
+    End If
     If Not m_isInitialized Then
         If m_dirtyProjection Then
             m_dirtyProjection = False
@@ -970,8 +992,9 @@ Public Sub Move(ByVal LeftPt As Single _
     RequestRefresh ProjChanged:=False, LayoutChanged:=True
 End Sub
 
-Public Sub OnHostExit(Optional ByVal CommitChanges As Boolean = True)
-    If Not m_isInitialized Then Exit Sub
+Public Function OnHostExit(Optional ByVal CommitChanges As Boolean = True) As Boolean
+    OnHostExit = True
+    If Not m_isInitialized Then Exit Function
     If m_isSearchFocused Then
         m_isSearchFocused = False
         RefreshToolbar
@@ -979,9 +1002,13 @@ Public Sub OnHostExit(Optional ByVal CommitChanges As Boolean = True)
     CloseAllPopups
     If m_editState.Active Then CancelActiveEdit CommitChanges
     If m_viewMode = jeViewRaw And m_rawDirty And CommitChanges And Not m_readOnly And m_allowRawEdit Then
-        ApplyRawTextChanges False
+        OnHostExit = ApplyRawTextChanges(False)
     End If
-End Sub
+End Function
+
+Public Property Get HasPendingEdit() As Boolean
+    HasPendingEdit = m_editState.Active Or (m_viewMode = jeViewRaw And m_rawDirty)
+End Property
 
 Public Sub ExitEditMode(Optional ByVal CommitChanges As Boolean = True)
     If m_editState.Active Then CancelActiveEdit CommitChanges
@@ -1019,6 +1046,10 @@ Public Function LoadJson(ByVal rawJson As Variant) As Boolean
     m_isValid = ok
     '
     If ok Then
+        m_batchDirty = False
+        m_batchUndo = False
+        m_batchStructChg = False
+        ClearActionErrorState
         ClearUndoHistory
         ClearTableViewState
         FinalizeLoadedRoot
@@ -1067,12 +1098,29 @@ End Function
 Public Function LoadValue(ByVal Value As Variant) As Boolean
     CancelActiveEdit False
     CloseAllPopups
+    m_importTruncated = False
+    Dim savedRoot As Long: savedRoot = m_rootIdx
+    Dim newRoot As Long: newRoot = ImportVariantIntoNode(Value, -1, vbNullString, 0)
+    If m_importTruncated Then
+        FreeSubtree newRoot
+        m_rootIdx = savedRoot
+        m_isValid = False
+        m_lastError = "Value exceeds maximum nesting depth (" & CStr(MAX_PARSE_DEPTH) & ") or supported array dimensions (4D)"
+        m_lastErrorLine = 1
+        m_lastErrorCol = 1
+        m_lastErrorPos = 1
+        Exit Function
+    End If
+    If savedRoot >= 0 Then FreeSubtree savedRoot
+    m_batchDirty = False
+    m_batchUndo = False
+    m_batchStructChg = False
+    ClearActionErrorState
     ClearUndoHistory
-    ResetArena
     ClearTableViewState
     ClearParseErrorState
     '
-    m_rootIdx = ImportVariantIntoNode(Value, -1, vbNullString, 0)
+    m_rootIdx = newRoot
     FinalizeLoadedRoot
     LoadValue = True
 End Function
@@ -1107,12 +1155,16 @@ Public Sub Clear()
     CloseAllPopups
     ClearUndoHistory
     ResetArena
+    m_batchDirty = False
+    m_batchUndo = False
+    m_batchStructChg = False
     m_scopeNodeIdx = -1
     m_activeViewRow = -1
     m_searchFilter = vbNullString
     m_searchMatchCount = 0
     ClearParseErrorState
     ClearSchemaErrorState
+    ClearActionErrorState
     ClearTableViewState
     m_rawDirty = False
     m_bcDirty = True
@@ -1154,8 +1206,18 @@ Public Function LoadSchema(ByVal SchemaJson As Variant) As Boolean
     Else
         Dim pr As ParseResult
         pr = LibJSON.Parse(SchemaJson, maxNestingDepth:=MAX_PARSE_DEPTH)
-        If Not pr.IsValid Then Exit Function
-        If Not IsDictionaryObject(pr.Value) Then Exit Function
+        If Not pr.IsValid Then
+            m_schemaErrorPath = "$"
+            m_schemaError = "Invalid schema JSON: " & pr.Error
+            RefreshFooter
+            Exit Function
+        End If
+        If Not IsDictionaryObject(pr.Value) Then
+            m_schemaErrorPath = "$"
+            m_schemaError = "Schema root must be a JSON object"
+            RefreshFooter
+            Exit Function
+        End If
         Set rootObj = pr.Value
     End If
     '
@@ -1165,18 +1227,24 @@ Public Function LoadSchema(ByVal SchemaJson As Variant) As Boolean
     '
     On Error GoTo CompileErr
     ResetSchemaArena
+    m_schemaIgnoredKeywords = vbNullString
     m_schemaRootIdx = CompileJsonSchemaDict(rootObj, vbNullString, 0)
     m_hasSchema = (m_schemaRootIdx >= 0)
     On Error GoTo 0
     If Not m_hasSchema Then GoTo RollbackSchema
     '
+    ClearActionErrorState
     FinishSchemaChange
     LoadSchema = True
     Exit Function
 CompileErr:
+    Dim compErr As String: compErr = Err.Description
     On Error GoTo 0
 RollbackSchema:
     RestoreSchemaBackup bk
+    m_schemaErrorPath = "$"
+    m_schemaError = IIf(LenB(compErr) > 0, "Schema compile error: " & compErr, "Schema exceeds maximum nesting depth")
+    RefreshFooter
 End Function
 
 Public Function LoadSchemaTemplate(ByVal TemplateJson As Variant) As Boolean
@@ -1262,6 +1330,7 @@ Private Sub CaptureSchemaBackup(ByRef bk As SchemaBackup)
     bk.HasSchema = m_hasSchema
     bk.errMsg = m_schemaError
     bk.errPath = m_schemaErrorPath
+    bk.ignoredKw = m_schemaIgnoredKeywords
     bk.HasNodes = (m_schemaCap > 0)
     If bk.HasNodes Then bk.Nodes = m_schemaNodes
 End Sub
@@ -1275,6 +1344,7 @@ Private Sub RestoreSchemaBackup(ByRef bk As SchemaBackup)
     m_hasSchema = bk.HasSchema
     m_schemaError = bk.errMsg
     m_schemaErrorPath = bk.errPath
+    m_schemaIgnoredKeywords = bk.ignoredKw
 End Sub
 
 Private Sub FinishSchemaChange()
@@ -1294,6 +1364,14 @@ End Property
 
 Public Property Get SchemaErrorPath() As String
     SchemaErrorPath = m_schemaErrorPath
+End Property
+
+Public Property Get SchemaIgnoredKeywords() As String
+    SchemaIgnoredKeywords = m_schemaIgnoredKeywords
+End Property
+
+Public Property Get LastValidationError() As String
+    LastValidationError = m_lastActionError
 End Property
 
 Public Function ValidateAgainstSchema(Optional ByRef ErrorPath As String = vbNullString _
@@ -1365,13 +1443,15 @@ Public Function SetValue(ByVal JsonPath As String _
                        , ByVal Value As Variant _
                        , Optional ByVal explicitType As Long = -1) As Boolean
     If explicitType < -1 Or explicitType > jeArray Then Exit Function
-    CancelActiveEdit False
+    CancelActiveEdit True
     CloseAllPopups
+    If m_viewMode = jeViewRaw And m_rawDirty And Not m_readOnly And m_allowRawEdit Then
+        If Not ApplyRawTextChanges(False) Then Exit Function
+    End If
     Dim idx As Long: idx = ResolveJsonPath(JsonPath)
     If idx < 0 Then Exit Function
     Dim curDepth As Long: curDepth = GetNodeDepth(idx)
     If IsContainerMutationValue(Value, explicitType) And curDepth >= MAX_PARSE_DEPTH Then Exit Function
-    PushUndoSnapshot
     Dim oldType As jeNodeType: oldType = m_nodes(idx).NodeType
     Dim oldText As String: oldText = FormatNodeValuePlain(idx)
     Dim focusIdx As Long: focusIdx = idx
@@ -1381,7 +1461,13 @@ Public Function SetValue(ByVal JsonPath As String _
     If ShouldUseContainerImport(Value, explicitType) Then
         Dim keepKey As String: keepKey = m_nodes(idx).keyName
         Dim pIdx As Long: pIdx = m_nodes(idx).parentIdx
+        m_importTruncated = False
         Dim newNd As Long: newNd = ImportVariantIntoNode(Value, -1, keepKey, curDepth)
+        If m_importTruncated Then
+            FreeSubtree newNd
+            Exit Function
+        End If
+        PushUndoSnapshot
         If pIdx < 0 Then
             FreeSubtree m_rootIdx
             m_rootIdx = newNd
@@ -1406,6 +1492,7 @@ Public Function SetValue(ByVal JsonPath As String _
         End If
         focusIdx = newNd
     Else
+        PushUndoSnapshot
         ApplyVariantToNode idx, Value, explicitType
         If wasScopeOrAnc And (m_nodes(idx).NodeType <> oldType Or explicitType = jeObject Or explicitType = jeArray) Then
             ClearTableViewState
@@ -1415,11 +1502,13 @@ Public Function SetValue(ByVal JsonPath As String _
             If StrComp(prevScopePath, Me.ScopePath, vbBinaryCompare) <> 0 Then scopeChanged = True
         End If
     End If
+    Dim evPath As String: evPath = GetNodeJsonPath(focusIdx)
+    Dim evType As jeNodeType: evType = m_nodes(focusIdx).NodeType
     Dim newText As String: newText = FormatNodeValuePlain(focusIdx)
-    Dim structChg As Boolean: structChg = (oldType <> m_nodes(focusIdx).NodeType) Or (oldType = jeObject) Or (oldType = jeArray)
+    Dim structChg As Boolean: structChg = (oldType <> evType) Or (oldType = jeObject) Or (oldType = jeArray)
     AfterAstMutated focusIdx, structChg
     If scopeChanged Then RaiseEvent ViewModeChanged(m_viewMode, Me.ScopePath)
-    RaiseEvent NodeEdited(GetNodeJsonPath(focusIdx), oldText, newText, m_nodes(focusIdx).NodeType)
+    RaiseEvent NodeEdited(evPath, oldText, newText, evType)
     SetValue = True
 End Function
 
@@ -1428,8 +1517,11 @@ Public Function AddChild(ByVal parentPath As String _
                        , ByVal Value As Variant _
                        , Optional ByVal explicitType As Long = -1) As String
     If explicitType < -1 Or explicitType > jeArray Then Exit Function
-    CancelActiveEdit False
+    CancelActiveEdit True
     CloseAllPopups
+    If m_viewMode = jeViewRaw And m_rawDirty And Not m_readOnly And m_allowRawEdit Then
+        If Not ApplyRawTextChanges(False) Then Exit Function
+    End If
     Dim pIdx As Long: pIdx = ResolveJsonPath(parentPath)
     If pIdx < 0 Then Exit Function
     Dim pt As jeNodeType: pt = m_nodes(pIdx).NodeType
@@ -1438,23 +1530,31 @@ Public Function AddChild(ByVal parentPath As String _
     If childDepth > MAX_PARSE_DEPTH Then Exit Function
     If IsContainerMutationValue(Value, explicitType) And childDepth >= MAX_PARSE_DEPTH Then Exit Function
     '
-    PushUndoSnapshot
     Dim childKey As String
     If pt = jeObject Then
         childKey = MakeUniqueKey(pIdx, IIf(LenB(keyName) > 0, keyName, "newKey"))
     End If
     Dim cIdx As Long
     If ShouldUseContainerImport(Value, explicitType) Then
-        cIdx = ImportVariantIntoNode(Value, pIdx, childKey, childDepth)
+        m_importTruncated = False
+        cIdx = ImportVariantIntoNode(Value, -1, childKey, childDepth)
+        If m_importTruncated Then
+            FreeSubtree cIdx
+            Exit Function
+        End If
+        PushUndoSnapshot
+        AppendChildNode pIdx, cIdx
     Else
+        PushUndoSnapshot
         cIdx = AllocNode(jeString)
         ApplyVariantToNode cIdx, Value, explicitType
         m_nodes(cIdx).keyName = childKey
         AppendChildNode pIdx, cIdx
     End If
     m_nodes(pIdx).Expanded = True
+    Dim resPath As String: resPath = GetNodeJsonPath(cIdx)
     AfterAstMutated cIdx, True
-    AddChild = GetNodeJsonPath(cIdx)
+    AddChild = resPath
 End Function
 
 Private Function IsContainerMutationValue(ByRef val As Variant, ByVal explicitType As Long) As Boolean
@@ -1484,8 +1584,11 @@ Private Function ShouldUseContainerImport(ByRef val As Variant, ByVal explicitTy
 End Function
 
 Public Function DeletePath(ByVal JsonPath As String) As Boolean
-    CancelActiveEdit False
+    CancelActiveEdit True
     CloseAllPopups
+    If m_viewMode = jeViewRaw And m_rawDirty And Not m_readOnly And m_allowRawEdit Then
+        If Not ApplyRawTextChanges(False) Then Exit Function
+    End If
     Dim idx As Long: idx = ResolveJsonPath(JsonPath)
     If idx < 0 Or idx = m_rootIdx Then Exit Function
     PushUndoSnapshot
@@ -1833,7 +1936,8 @@ Public Function Undo() As Boolean
     m_undoCount = m_undoCount - 1
     m_redoCount = MinLng(m_redoCount + 1, MAX_UNDO_STEPS - 1)
     '
-    RestoreUndoSnapshot m_undoRing(m_undoHead)
+    Dim snap As UndoSnapshot: snap = m_undoRing(m_undoHead)
+    RestoreUndoSnapshot snap
     Undo = True
 End Function
 
@@ -1846,7 +1950,8 @@ Public Function Redo() As Boolean
     m_undoCount = MinLng(m_undoCount + 1, MAX_UNDO_STEPS - 1)
     m_redoCount = m_redoCount - 1
     '
-    RestoreUndoSnapshot m_undoRing(m_undoHead)
+    Dim snap As UndoSnapshot: snap = m_undoRing(m_undoHead)
+    RestoreUndoSnapshot snap
     Redo = True
 End Function
 
@@ -2653,7 +2758,8 @@ Private Function ResolveJsonPath(ByVal rawPath As String) As Long
     ResolveJsonPath = -1
     If m_rootIdx < 0 Then Exit Function
     Dim p As String: p = Trim$(rawPath)
-    If LenB(p) = 0 Or p = "$" Then
+    If LenB(p) = 0 Then Exit Function
+    If p = "$" Then
         ResolveJsonPath = m_rootIdx
         Exit Function
     End If
@@ -2913,6 +3019,11 @@ Private Sub AssignNumericVariantToNode(ByVal idx As Long, ByVal val As Variant)
         normNum = FormatDecimalVariantInvariant(val)
         parsedD = CDbl(val)
         isDec = True
+    ElseIf vt = vbSingle Then
+        Dim sngStr As String: sngStr = CStr(CSng(val))
+        If m_decSep <> "." Then sngStr = Replace$(sngStr, m_decSep, ".")
+        parsedD = VBA.Val(sngStr)
+        normNum = FormatDoubleInvariant(parsedD)
     Else
         parsedD = CDbl(val)
         normNum = FormatDoubleInvariant(parsedD)
@@ -2944,7 +3055,15 @@ Private Sub ApplyVariantToNode(ByVal idx As Long _
                 m_nodes(idx).numVal = 0#
                 m_nodes(idx).BoolVal = False
             Case jeString
-                m_nodes(idx).strVal = SafeVariantToString(val)
+                If Not IsObject(val) And Not IsArray(val) Then
+                    If VarType(val) = vbBoolean Then
+                        m_nodes(idx).strVal = IIf(CBool(val), "true", "false")
+                    Else
+                        m_nodes(idx).strVal = SafeVariantToString(val)
+                    End If
+                Else
+                    m_nodes(idx).strVal = SafeVariantToString(val)
+                End If
             Case jeNumber
                 Dim parsedD As Double, normNum As String, isDecN As Boolean
                 If IsNull(val) Or IsEmpty(val) Or IsObject(val) Or IsArray(val) Then
@@ -3130,6 +3249,7 @@ Private Function ImportVariantIntoNode(ByVal val As Variant _
                                      , ByVal depth As Long _
                                      , Optional ByVal trustedUniqueStrKeys As Boolean = False) As Long
     If depth > MAX_PARSE_DEPTH Then
+        m_importTruncated = True
         Dim limIdx As Long: limIdx = AllocNode(jeNull)
         m_nodes(limIdx).keyName = keyName
         If parentIdx >= 0 Then AppendChildNode parentIdx, limIdx
@@ -3152,6 +3272,7 @@ Private Function ImportVariantIntoNode(ByVal val As Variant _
         If Not isDict Then isDict = (StrComp(TypeName(val), "Dictionary", vbBinaryCompare) = 0)
         If isDict Then
             If depth >= MAX_PARSE_DEPTH Then
+                m_importTruncated = True
                 idx = AllocNode(jeNull)
                 m_nodes(idx).keyName = keyName
                 If parentIdx >= 0 Then AppendChildNode parentIdx, idx
@@ -3239,6 +3360,7 @@ Private Function ImportVariantIntoNode(ByVal val As Variant _
         ' Check VBA.Collection
         If TypeOf val Is VBA.Collection Then
             If depth >= MAX_PARSE_DEPTH Then
+                m_importTruncated = True
                 idx = AllocNode(jeNull)
                 m_nodes(idx).keyName = keyName
                 If parentIdx >= 0 Then AppendChildNode parentIdx, idx
@@ -3266,6 +3388,7 @@ Private Function ImportVariantIntoNode(ByVal val As Variant _
     '
     If IsArray(val) Then
         If depth >= MAX_PARSE_DEPTH Then
+            m_importTruncated = True
             idx = AllocNode(jeNull)
             m_nodes(idx).keyName = keyName
             If parentIdx >= 0 Then AppendChildNode parentIdx, idx
@@ -3285,6 +3408,7 @@ Private Function ImportVariantIntoNode(ByVal val As Variant _
             Dim r2 As Long, c2 As Long, rowNode As Long
             For r2 = LBound(val, 1) To UBound(val, 1)
                 If depth + 1 >= MAX_PARSE_DEPTH Then
+                    m_importTruncated = True
                     rowNode = AllocNode(jeNull)
                     AppendChildNode idx, rowNode
                 Else
@@ -3299,6 +3423,7 @@ Private Function ImportVariantIntoNode(ByVal val As Variant _
             Dim d1 As Long, d2 As Long, d3 As Long, n1 As Long, n2 As Long
             For d1 = LBound(val, 1) To UBound(val, 1)
                 If depth + 1 >= MAX_PARSE_DEPTH Then
+                    m_importTruncated = True
                     n1 = AllocNode(jeNull)
                     AppendChildNode idx, n1
                 Else
@@ -3306,6 +3431,7 @@ Private Function ImportVariantIntoNode(ByVal val As Variant _
                     AppendChildNode idx, n1
                     For d2 = LBound(val, 2) To UBound(val, 2)
                         If depth + 2 >= MAX_PARSE_DEPTH Then
+                            m_importTruncated = True
                             n2 = AllocNode(jeNull)
                             AppendChildNode n1, n2
                         Else
@@ -3322,6 +3448,7 @@ Private Function ImportVariantIntoNode(ByVal val As Variant _
             Dim f1 As Long, f2 As Long, f3 As Long, f4 As Long, m1 As Long, m2 As Long, m3 As Long
             For f1 = LBound(val, 1) To UBound(val, 1)
                 If depth + 1 >= MAX_PARSE_DEPTH Then
+                    m_importTruncated = True
                     m1 = AllocNode(jeNull)
                     AppendChildNode idx, m1
                 Else
@@ -3329,6 +3456,7 @@ Private Function ImportVariantIntoNode(ByVal val As Variant _
                     AppendChildNode idx, m1
                     For f2 = LBound(val, 2) To UBound(val, 2)
                         If depth + 2 >= MAX_PARSE_DEPTH Then
+                            m_importTruncated = True
                             m2 = AllocNode(jeNull)
                             AppendChildNode m1, m2
                         Else
@@ -3336,6 +3464,7 @@ Private Function ImportVariantIntoNode(ByVal val As Variant _
                             AppendChildNode m1, m2
                             For f3 = LBound(val, 3) To UBound(val, 3)
                                 If depth + 3 >= MAX_PARSE_DEPTH Then
+                                    m_importTruncated = True
                                     m3 = AllocNode(jeNull)
                                     AppendChildNode m2, m3
                                 Else
@@ -3350,6 +3479,8 @@ Private Function ImportVariantIntoNode(ByVal val As Variant _
                     Next f2
                 End If
             Next f1
+        ElseIf dims > 4 Then
+            m_importTruncated = True
         End If
         ImportVariantIntoNode = idx
         Exit Function
@@ -3612,7 +3743,7 @@ Private Sub FinalizeTemplateSchemaNulls()
     Dim i As Long
     For i = 0 To m_schemaCount - 1
         If m_schemaNodes(i).TypeMask = SCHEMA_MASK_NULL Then
-            m_schemaNodes(i).TypeMask = SCHEMA_MASK_STRING Or SCHEMA_MASK_NULL
+            m_schemaNodes(i).TypeMask = SCHEMA_MASK_ALL
         End If
     Next i
 End Sub
@@ -3635,8 +3766,10 @@ Private Sub ResetSchemaArena()
     m_schemaRootIdx = -1
     m_schemaCount = 0
     m_schemaCap = 0
+    m_schemaIgnoredKeywords = vbNullString
     Erase m_schemaNodes
     ClearSchemaErrorState
+    ClearActionErrorState
 End Sub
 
 Private Sub ClearSchemaErrorState()
@@ -3644,9 +3777,14 @@ Private Sub ClearSchemaErrorState()
     m_schemaErrorPath = vbNullString
 End Sub
 
+Private Sub ClearActionErrorState()
+    m_lastActionError = vbNullString
+    m_lastActionErrorPath = vbNullString
+End Sub
+
 Private Sub ReportSchemaValidationError(ByVal errPath As String, ByVal errMsg As String)
-    m_schemaErrorPath = errPath
-    m_schemaError = errMsg
+    m_lastActionErrorPath = errPath
+    m_lastActionError = errMsg
     If m_viewMode = jeViewRaw And m_rawBuilt Then UpdateRawErrorBanner
     RefreshFooter
     RaiseEvent ValidationError(errPath, errMsg)
@@ -3664,6 +3802,7 @@ Private Function AllocSchemaNode() As Long
     With m_schemaNodes(idx)
         .TypeMask = SCHEMA_MASK_NONE
         .IsInteger = False
+        .IsFalseSchema = False
         .propKey = vbNullString
         .IsRequired = False
         .IsReadOnly = False
@@ -3762,6 +3901,7 @@ Private Function IsTypeAllowedBySchema(ByVal sIdx As Long, ByVal nt As jeNodeTyp
         IsTypeAllowedBySchema = True
         Exit Function
     End If
+    If m_schemaNodes(sIdx).IsFalseSchema Then Exit Function
     Dim m As SchemaTypeMask: m = m_schemaNodes(sIdx).TypeMask
     If m = SCHEMA_MASK_NONE Then
         IsTypeAllowedBySchema = True
@@ -3775,6 +3915,7 @@ Private Function AllowedTypeCount(ByVal sIdx As Long) As Long
         AllowedTypeCount = 6
         Exit Function
     End If
+    If m_schemaNodes(sIdx).IsFalseSchema Then Exit Function
     Dim m As SchemaTypeMask: m = m_schemaNodes(sIdx).TypeMask
     If m = SCHEMA_MASK_NONE Then
         AllowedTypeCount = 6
@@ -3793,6 +3934,10 @@ End Function
 Private Function DescribeTypeMask(ByVal sIdx As Long) As String
     If sIdx < 0 Or sIdx >= m_schemaCount Then
         DescribeTypeMask = "any"
+        Exit Function
+    End If
+    If m_schemaNodes(sIdx).IsFalseSchema Then
+        DescribeTypeMask = "never"
         Exit Function
     End If
     Dim m As SchemaTypeMask: m = m_schemaNodes(sIdx).TypeMask
@@ -3886,6 +4031,25 @@ Private Function IsNumericScalarVariant(ByVal v As Variant) As Boolean
     IsNumericScalarVariant = (vt = vbByte Or vt = vbInteger Or vt = vbLong Or vt = vbSingle Or vt = vbDouble Or vt = vbCurrency Or vt = vbDecimal Or vt = VT_LONGLONG)
 End Function
 
+Private Sub RecordIgnoredSchemaKeyword(ByVal kw As String)
+    If LenB(kw) = 0 Then Exit Sub
+    If LenB(m_schemaIgnoredKeywords) = 0 Then
+        m_schemaIgnoredKeywords = kw
+    ElseIf InStr(1, ", " & m_schemaIgnoredKeywords & ", ", ", " & kw & ", ", vbBinaryCompare) = 0 Then
+        m_schemaIgnoredKeywords = m_schemaIgnoredKeywords & ", " & kw
+    End If
+End Sub
+
+Private Function IsSupportedOrMetaSchemaKeyword(ByRef kw As String) As Boolean
+    Select Case kw
+        Case "type", "readOnly", "minimum", "exclusiveMinimum", "maximum", "exclusiveMaximum" _
+           , "minLength", "maxLength", "minItems", "maxItems", "default", "enum" _
+           , "properties", "required", "additionalProperties", "items" _
+           , "$schema", "$id", "title", "description", "$comment"
+            IsSupportedOrMetaSchemaKeyword = True
+    End Select
+End Function
+
 Private Function CompileJsonSchemaDict(ByVal dobj As Object _
                                      , ByVal propKey As String _
                                      , ByVal depth As Long) As Long
@@ -3896,6 +4060,16 @@ Private Function CompileJsonSchemaDict(ByVal dobj As Object _
     Dim sIdx As Long: sIdx = AllocSchemaNode()
     m_schemaNodes(sIdx).propKey = propKey
     '
+    ' Track any unsupported schema keywords for host diagnostics
+    If dobj.Count > 0 Then
+        Dim skKeys As Variant: skKeys = dobj.keys
+        Dim ski As Long
+        For ski = LBound(skKeys) To UBound(skKeys)
+            Dim skName As String: skName = SafeDictKeyToString(skKeys(ski))
+            If Not IsSupportedOrMetaSchemaKeyword(skName) Then RecordIgnoredSchemaKeyword skName
+        Next ski
+    End If
+    '
     Dim v As Variant
     ' 1. "type" (string or array of strings)
     If TryReadDictProp(dobj, "type", v) Then
@@ -3903,7 +4077,9 @@ Private Function CompileJsonSchemaDict(ByVal dobj As Object _
         If Not IsObject(v) And Not IsArray(v) Then
             If VarType(v) = vbString Then
                 isIntTok = False
-                m_schemaNodes(sIdx).TypeMask = ParseSchemaTypeToken(CStr(v), isIntTok)
+                Dim singleMask As SchemaTypeMask: singleMask = ParseSchemaTypeToken(CStr(v), isIntTok)
+                If singleMask = SCHEMA_MASK_NONE Then RecordIgnoredSchemaKeyword "type:" & Trim$(CStr(v))
+                m_schemaNodes(sIdx).TypeMask = singleMask
                 m_schemaNodes(sIdx).IsInteger = isIntTok
             End If
         ElseIf IsObject(v) Then
@@ -4047,20 +4223,48 @@ Private Function CompileJsonSchemaDict(ByVal dobj As Object _
                     If IsDictionaryObject(pItems(pkIdx)) Then
                         Dim childS As Long: childS = CompileJsonSchemaDict(pItems(pkIdx), pKeyStr, depth + 1)
                         If childS >= 0 Then AppendSchemaProp sIdx, childS
+                    ElseIf Not IsObject(pItems(pkIdx)) And Not IsArray(pItems(pkIdx)) Then
+                        If VarType(pItems(pkIdx)) = vbBoolean Then
+                            childS = AllocSchemaNode()
+                            m_schemaNodes(childS).propKey = pKeyStr
+                            m_schemaNodes(childS).IsFalseSchema = (Not CBool(pItems(pkIdx)))
+                            AppendSchemaProp sIdx, childS
+                        End If
                     End If
                 Next pkIdx
             End If
         End If
     End If
     '
-    ' 8. "required"
+    ' 8. "additionalProperties" (compiled before "required" so required keys inherit it)
+    Dim addPropsDict As Object
+    Dim addPropsDisallowed As Boolean
+    If TryReadDictProp(dobj, "additionalProperties", v) Then
+        If IsDictionaryObject(v) Then
+            Set addPropsDict = v
+            Dim addS As Long: addS = CompileJsonSchemaDict(v, vbNullString, depth + 1)
+            If addS >= 0 Then
+                m_schemaNodes(sIdx).AdditionalPropsMode = sapSchema
+                m_schemaNodes(sIdx).AdditionalPropsIdx = addS
+            End If
+        ElseIf Not IsObject(v) And Not IsArray(v) Then
+            If VarType(v) = vbBoolean Then
+                If Not CBool(v) Then
+                    m_schemaNodes(sIdx).AdditionalPropsMode = sapDisallow
+                    addPropsDisallowed = True
+                End If
+            End If
+        End If
+    End If
+    '
+    ' 9. "required"
     If TryReadDictProp(dobj, "required", v) Then
         If IsObject(v) Then
             If TypeOf v Is VBA.Collection Then
                 Dim rItem As Variant
                 For Each rItem In v
                     If Not IsObject(rItem) And Not IsArray(rItem) Then
-                        If VarType(rItem) = vbString Then MarkSchemaPropRequired sIdx, CStr(rItem)
+                        If VarType(rItem) = vbString Then MarkSchemaPropRequired sIdx, CStr(rItem), addPropsDict, addPropsDisallowed, depth
                     End If
                 Next rItem
             End If
@@ -4069,24 +4273,9 @@ Private Function CompileJsonSchemaDict(ByVal dobj As Object _
                 Dim ri As Long
                 For ri = LBound(v) To UBound(v)
                     If Not IsObject(v(ri)) And Not IsArray(v(ri)) Then
-                        If VarType(v(ri)) = vbString Then MarkSchemaPropRequired sIdx, CStr(v(ri))
+                        If VarType(v(ri)) = vbString Then MarkSchemaPropRequired sIdx, CStr(v(ri)), addPropsDict, addPropsDisallowed, depth
                     End If
                 Next ri
-            End If
-        End If
-    End If
-    '
-    ' 9. "additionalProperties"
-    If TryReadDictProp(dobj, "additionalProperties", v) Then
-        If IsDictionaryObject(v) Then
-            Dim addS As Long: addS = CompileJsonSchemaDict(v, vbNullString, depth + 1)
-            If addS >= 0 Then
-                m_schemaNodes(sIdx).AdditionalPropsMode = sapSchema
-                m_schemaNodes(sIdx).AdditionalPropsIdx = addS
-            End If
-        ElseIf Not IsObject(v) And Not IsArray(v) Then
-            If VarType(v) = vbBoolean Then
-                If Not CBool(v) Then m_schemaNodes(sIdx).AdditionalPropsMode = sapDisallow
             End If
         End If
     End If
@@ -4101,11 +4290,21 @@ Private Function CompileJsonSchemaDict(ByVal dobj As Object _
     CompileJsonSchemaDict = sIdx
 End Function
 
-Private Sub MarkSchemaPropRequired(ByVal objSIdx As Long, ByRef reqKey As String)
+Private Sub MarkSchemaPropRequired(ByVal objSIdx As Long _
+                                 , ByRef reqKey As String _
+                                 , ByVal addPropsDict As Object _
+                                 , ByVal addPropsDisallowed As Boolean _
+                                 , ByVal depth As Long)
     Dim pS As Long: pS = FindSchemaProp(objSIdx, reqKey)
     If pS < 0 Then
-        pS = AllocSchemaNode()
-        m_schemaNodes(pS).propKey = reqKey
+        If Not addPropsDict Is Nothing Then
+            pS = CompileJsonSchemaDict(addPropsDict, reqKey, depth + 1)
+            If pS < 0 Then Exit Sub
+        Else
+            pS = AllocSchemaNode()
+            m_schemaNodes(pS).propKey = reqKey
+            If addPropsDisallowed Then m_schemaNodes(pS).IsFalseSchema = True
+        End If
         AppendSchemaProp objSIdx, pS
     End If
     If Not m_schemaNodes(pS).IsRequired Then
@@ -4321,7 +4520,9 @@ Private Sub AccumulateSchemaTypeToken(ByVal sIdx As Long _
     If VarType(itemVal) <> vbString Then Exit Sub
     Dim tok As String: tok = CStr(itemVal)
     Dim isIntTok As Boolean
-    m_schemaNodes(sIdx).TypeMask = m_schemaNodes(sIdx).TypeMask Or ParseSchemaTypeToken(tok, isIntTok)
+    Dim tokMask As SchemaTypeMask: tokMask = ParseSchemaTypeToken(tok, isIntTok)
+    If tokMask = SCHEMA_MASK_NONE Then RecordIgnoredSchemaKeyword "type:" & Trim$(tok)
+    m_schemaNodes(sIdx).TypeMask = m_schemaNodes(sIdx).TypeMask Or tokMask
     If LCase$(Trim$(tok)) = "number" Then sawNum = True
     If isIntTok Then sawInt = True
 End Sub
@@ -4575,8 +4776,10 @@ Private Function BuildNodeFromSchemaWithType(ByVal sIdx As Long _
         Case jeObject
             Dim pCur As Long: pCur = m_schemaNodes(sIdx).FirstPropIdx
             Do While pCur >= 0
-                Dim chNd As Long: chNd = BuildNodeFromSchema(pCur, m_schemaNodes(pCur).propKey, depth + 1)
-                If chNd >= 0 Then AppendChildNode nd, chNd
+                If Not m_schemaNodes(pCur).IsFalseSchema Then
+                    Dim chNd As Long: chNd = BuildNodeFromSchema(pCur, m_schemaNodes(pCur).propKey, depth + 1)
+                    If chNd >= 0 Then AppendChildNode nd, chNd
+                End If
                 pCur = m_schemaNodes(pCur).NextPropIdx
             Loop
         Case jeArray
@@ -4750,6 +4953,11 @@ Private Function ValidateAstAgainstSchemaCore(ByVal nodeIdx As Long _
         ValidateAstAgainstSchemaCore = True
         Exit Function
     End If
+    If m_schemaNodes(sIdx).IsFalseSchema Then
+        errRelPath = vbNullString
+        errMsg = "Property is disallowed by schema"
+        Exit Function
+    End If
     Dim nt As jeNodeType: nt = m_nodes(nodeIdx).NodeType
     If Not IsTypeAllowedBySchema(sIdx, nt) Then
         errRelPath = vbNullString
@@ -4876,6 +5084,11 @@ Private Function ValidateVariantAgainstSchemaCore(ByVal val As Variant _
                                                 , ByRef errMsg As String) As Boolean
     If sIdx < 0 Or sIdx >= m_schemaCount Then
         ValidateVariantAgainstSchemaCore = True
+        Exit Function
+    End If
+    If m_schemaNodes(sIdx).IsFalseSchema Then
+        errRelPath = vbNullString
+        errMsg = "Property is disallowed by schema"
         Exit Function
     End If
     Dim nt As jeNodeType
@@ -5077,10 +5290,8 @@ Private Function ResolveScalarEditTarget(ByVal sIdx As Long _
             Case jeNumber
                 If TryParseJsonNumber(trimmed, outNum, outNumLex, outIsDec) Then
                     outType = jeNumber
-                ElseIf low = "null" And IsTypeAllowedBySchema(sIdx, jeNull) Then
+                ElseIf (low = "null" Or LenB(low) = 0) And IsTypeAllowedBySchema(sIdx, jeNull) Then
                     outType = jeNull
-                ElseIf IsTypeAllowedBySchema(sIdx, jeString) Then
-                    outType = jeString
                 Else
                     Exit Function
                 End If
@@ -5502,7 +5713,7 @@ End Function
 
 Private Function GetActiveNodeIndex() As Long
     GetActiveNodeIndex = -1
-    If m_rootIdx < 0 Then Exit Function
+    If m_rootIdx < 0 Or m_batchDirty Then Exit Function
     If m_viewMode = jeViewTree Then
         If m_activeViewRow >= 0 And m_activeViewRow < m_treeRowCount Then
             GetActiveNodeIndex = m_treeRows(m_activeViewRow).nodeIdx
@@ -5685,9 +5896,10 @@ End Function
 
 Private Sub AppendTreeProjectionRows(ByVal nodeIdx As Long _
                                    , ByVal depth As Long _
-                                   , ByVal hasSearch As Boolean)
+                                   , ByVal hasSearch As Boolean _
+                                   , Optional ByVal underMatch As Boolean = False)
     If nodeIdx < 0 Or depth > MAX_PARSE_DEPTH Then Exit Sub
-    If hasSearch Then
+    If hasSearch And Not underMatch Then
         If Not m_nodes(nodeIdx).SearchMatch And Not m_nodes(nodeIdx).SearchAncestor Then Exit Sub
     End If
     '
@@ -5701,7 +5913,7 @@ Private Sub AppendTreeProjectionRows(ByVal nodeIdx As Long _
     Dim showKids As Boolean
     If nt = jeObject Or nt = jeArray Then
         If hasSearch Then
-            showKids = m_nodes(nodeIdx).SearchAncestor
+            showKids = m_nodes(nodeIdx).SearchAncestor Or ((underMatch Or m_nodes(nodeIdx).SearchMatch) And m_nodes(nodeIdx).Expanded)
         Else
             showKids = m_nodes(nodeIdx).Expanded
         End If
@@ -5717,7 +5929,7 @@ Private Sub AppendTreeProjectionRows(ByVal nodeIdx As Long _
     If showKids Then
         Dim ch As Long: ch = m_nodes(nodeIdx).FirstChildIdx
         Do While ch >= 0
-            AppendTreeProjectionRows ch, depth + 1, hasSearch
+            AppendTreeProjectionRows ch, depth + 1, hasSearch, (underMatch Or m_nodes(nodeIdx).SearchMatch)
             ch = m_nodes(ch).NextSibIdx
         Loop
     End If
@@ -5748,6 +5960,7 @@ Private Sub RebuildTableProjection(ByRef qLower As String, ByVal hasSearch As Bo
     Dim nt As jeNodeType: nt = m_nodes(sc).NodeType
     m_tblIsObjectPropTable = False
     m_tblIsPrimitiveArray = False
+    m_tblColsCapped = False
     m_tblColCount = 0
     m_tblRowCount = 0
     Set m_tblColMap = New Dictionary
@@ -5798,6 +6011,7 @@ Private Sub RebuildTableProjection(ByRef qLower As String, ByVal hasSearch As Bo
             m_tblColMap.Add "Value", 1
             AddTableCol "Value", SnapX(200!), False
         End If
+        m_tblColsCapped = (m_tblColCount >= MAX_TABLE_COLS) And HasUnmappedKey(sc)
         ResolveTableColFilterIndices
         '
         ' Collect matching rows (short-circuit search & col filters!)
@@ -6548,6 +6762,50 @@ Private Function ResolveBestTableScope(ByVal activeNode As Long) As Long
     ResolveBestTableScope = m_rootIdx
 End Function
 
+Private Function HasUnmappedKey(ByVal arrNd As Long) As Boolean
+    If arrNd < 0 Or m_tblColMap Is Nothing Then Exit Function
+    Dim rNd As Long: rNd = m_nodes(arrNd).FirstChildIdx
+    Do While rNd >= 0
+        If m_nodes(rNd).NodeType = jeObject Then
+            Dim pNd As Long: pNd = m_nodes(rNd).FirstChildIdx
+            Do While pNd >= 0
+                If Not m_tblColMap.Exists(m_nodes(pNd).keyName) Then
+                    HasUnmappedKey = True
+                    Exit Function
+                End If
+                pNd = m_nodes(pNd).NextSibIdx
+            Loop
+        End If
+        rNd = m_nodes(rNd).NextSibIdx
+    Loop
+End Function
+
+Private Function CaptureExpandMap() As String
+    If m_rootIdx < 0 Then Exit Function
+    Dim s As String: s = String$(m_nodeCount, "0")
+    Dim pos As Long
+    WalkExpandMap m_rootIdx, s, pos, False
+    CaptureExpandMap = Left$(s, pos)
+End Function
+
+Private Sub WalkExpandMap(ByVal nd As Long, ByRef map As String, ByRef pos As Long, ByVal isRestore As Boolean)
+    If nd < 0 Then Exit Sub
+    If m_nodes(nd).NodeType <> jeObject And m_nodes(nd).NodeType <> jeArray Then Exit Sub
+    pos = pos + 1
+    If isRestore Then
+        If pos <= Len(map) Then
+            m_nodes(nd).Expanded = (mid$(map, pos, 1) = "1")
+        End If
+    ElseIf m_nodes(nd).Expanded Then
+        If pos <= Len(map) Then mid$(map, pos, 1) = "1"
+    End If
+    Dim ch As Long: ch = m_nodes(nd).FirstChildIdx
+    Do While ch >= 0
+        WalkExpandMap ch, map, pos, isRestore
+        ch = m_nodes(ch).NextSibIdx
+    Loop
+End Sub
+
 '===============================================================================
 ' Undo / Redo Snapshot Ring Buffer
 '===============================================================================
@@ -6557,11 +6815,16 @@ Private Function CaptureUndoSnapshot() As UndoSnapshot
     snap.SelectedPath = Me.SelectedPath
     snap.ScopePath = Me.ScopePath
     snap.ViewMode = m_viewMode
+    snap.ExpandMap = CaptureExpandMap()
     CaptureUndoSnapshot = snap
 End Function
 
 Private Sub PushUndoSnapshot()
     If m_suppressUndoPush Then Exit Sub
+    If m_updateDepth > 0 Then
+        If m_batchUndo Then Exit Sub
+        m_batchUndo = True
+    End If
     If Not m_undoAlloc Then
         ReDim m_undoRing(0 To MAX_UNDO_STEPS - 1)
         m_undoAlloc = True
@@ -6574,17 +6837,39 @@ End Sub
 
 Private Sub RestoreUndoSnapshot(ByRef snap As UndoSnapshot)
     m_suppressUndoPush = True
+    ClearActionErrorState
     Dim prevMode As jeViewMode: prevMode = m_viewMode
     Dim prevScopePath As String: prevScopePath = Me.ScopePath
+    Dim sameTableScope As Boolean
+    sameTableScope = (prevMode = jeViewTable And snap.ViewMode = jeViewTable And StrComp(prevScopePath, snap.ScopePath, vbBinaryCompare) = 0)
+    Dim savedCols() As TableColSpec
+    Dim savedColCnt As Long
+    If sameTableScope And m_tblColCount > 0 Then
+        savedColCnt = m_tblColCount
+        ReDim savedCols(0 To savedColCnt - 1)
+        Dim ci As Long
+        For ci = 0 To savedColCnt - 1
+            savedCols(ci) = m_tblCols(ci)
+        Next ci
+    End If
+    Dim savedTreeMinW As Single: savedTreeMinW = m_treeCol2CustomMinW
     Dim ok As Boolean: ok = ParseJsonIntoArena(snap.JsonCompact)
     m_isValid = ok
     If ok Then
         ClearParseErrorState
+        m_treeCol2CustomMinW = savedTreeMinW
         m_bcDirty = True
         If StrComp(prevScopePath, snap.ScopePath, vbBinaryCompare) <> 0 Or prevMode <> snap.ViewMode Then
             ClearTableViewState
         End If
-        If m_rootIdx >= 0 Then ExpandSubtreeToDepth m_rootIdx, 0, 2
+        If m_rootIdx >= 0 Then
+            If LenB(snap.ExpandMap) > 0 Then
+                Dim mapPos As Long
+                WalkExpandMap m_rootIdx, snap.ExpandMap, mapPos, True
+            Else
+                ExpandSubtreeToDepth m_rootIdx, 0, 2
+            End If
+        End If
         Dim sc As Long: sc = ResolveJsonPath(snap.ScopePath)
         m_scopeNodeIdx = IIf(sc >= 0, sc, m_rootIdx)
         m_viewMode = snap.ViewMode
@@ -6595,6 +6880,19 @@ Private Sub RestoreUndoSnapshot(ByRef snap As UndoSnapshot)
         Dim sel As Long: sel = ResolveJsonPath(snap.SelectedPath)
         If sel >= 0 Then ExpandAncestorsOf sel
         RebuildProjection
+        If savedColCnt > 0 And m_viewMode = jeViewTable And m_tblColCount > 0 Then
+            Dim nc As Long, oc As Long
+            For nc = 0 To m_tblColCount - 1
+                For oc = 0 To savedColCnt - 1
+                    If m_tblCols(nc).IsIndexCol = savedCols(oc).IsIndexCol Then
+                        If StrComp(m_tblCols(nc).keyName, savedCols(oc).keyName, vbBinaryCompare) = 0 Then
+                            m_tblCols(nc).widthPt = savedCols(oc).widthPt
+                            Exit For
+                        End If
+                    End If
+                Next oc
+            Next nc
+        End If
         If sel >= 0 Then
             Dim vr As Long: vr = FindViewRowForNode(sel)
             If vr >= 0 Then
@@ -6634,6 +6932,13 @@ End Sub
 
 Private Sub AfterAstMutated(ByVal focusNodeIdx As Long, ByVal structureChanged As Boolean)
     ClearParseErrorState
+    ClearActionErrorState
+    If m_updateDepth > 0 Then
+        m_batchDirty = True
+        m_bcDirty = True
+        If structureChanged Then m_batchStructChg = True
+        Exit Sub
+    End If
     m_rawDirty = False
     m_bcDirty = True
     If m_viewMode = jeViewRaw And m_rawBuilt Then
@@ -8224,7 +8529,7 @@ Private Sub RefreshFooter()
         Else
             dataColCnt = MaxLng(0, m_tblColCount - 1)
         End If
-        leftTxt = "Table: " & CStr(m_tblRowCount) & IIf(m_tblRowCount = 1, " row", " rows") & " x " & CStr(dataColCnt) & " cols"
+        leftTxt = "Table: " & CStr(m_tblRowCount) & IIf(m_tblRowCount = 1, " row", " rows") & " x " & CStr(dataColCnt) & IIf(m_tblColsCapped And (Not m_tblIsObjectPropTable) And (Not m_tblIsPrimitiveArray), " cols (more keys not shown)", " cols")
         If m_tblColFilterCount > 0 Then
             leftTxt = leftTxt & " | " & CStr(m_tblColFilterCount) & IIf(m_tblColFilterCount = 1, " filter", " filters")
         End If
@@ -8236,6 +8541,11 @@ Private Sub RefreshFooter()
     Dim wantRClr As Long
     If Not m_isValid Then
         rightTxt = "Invalid JSON (Ln " & CStr(m_lastErrorLine) & ", Col " & CStr(m_lastErrorCol) & ")"
+        wantRClr = RGB(220, 38, 38)
+    ElseIf LenB(m_lastActionError) > 0 Then
+        Dim aErrShow As String: aErrShow = m_lastActionError
+        If Len(aErrShow) > 64 Then aErrShow = Left$(aErrShow, 61) & "..."
+        rightTxt = "Blocked: " & aErrShow
         wantRClr = RGB(220, 38, 38)
     ElseIf LenB(m_schemaError) > 0 Then
         Dim sErrShow As String: sErrShow = m_schemaError
@@ -8881,6 +9191,9 @@ Private Sub SyncRawTextBoxFromAst(Optional ByVal forceCompact As Boolean = False
         Else
             rawOut = SerializeNode(m_rootIdx, (m_indentSpaces > 0), MaxLng(0, m_indentSpaces))
         End If
+        ' Escape Unicode line/paragraph separators so MSForms TextBox does not convert them to raw newlines
+        If InStr(1, rawOut, ChrW$(&H2028), vbBinaryCompare) > 0 Then rawOut = Replace$(rawOut, ChrW$(&H2028), "\u2028")
+        If InStr(1, rawOut, ChrW$(&H2029), vbBinaryCompare) > 0 Then rawOut = Replace$(rawOut, ChrW$(&H2029), "\u2029")
         m_rawTextBox.Value = rawOut
         m_rawCharLen = Len(rawOut)
     Else
@@ -9133,6 +9446,7 @@ Private Function ApplyRawTextChanges(ByVal showErrFocus As Boolean) As Boolean
     '
     ClearParseErrorState
     ClearSchemaErrorState
+    ClearActionErrorState
     ClearTableViewState
     m_scopeNodeIdx = m_rootIdx
     If m_rootIdx >= 0 Then ExpandSubtreeToDepth m_rootIdx, 0, 2
@@ -9171,6 +9485,7 @@ Private Sub ValidateRawTextLive()
         Dim liveSchPath As String, liveSchErr As String
         If ValidateRawParsedValueSchema(prChk.Value, liveSchPath, liveSchErr) Then
             ClearSchemaErrorState
+            ClearActionErrorState
         Else
             m_schemaErrorPath = liveSchPath
             m_schemaError = liveSchErr
@@ -9190,6 +9505,9 @@ Private Sub UpdateRawErrorBanner()
     Dim wantClr As Long
     If Not m_isValid And LenB(m_lastError) > 0 Then
         wantCap = "Error (Ln " & CStr(m_lastErrorLine) & ", Col " & CStr(m_lastErrorCol) & "): " & m_lastError
+        wantClr = RGB(220, 38, 38)
+    ElseIf LenB(m_lastActionError) > 0 Then
+        wantCap = "Schema Error (" & m_lastActionErrorPath & "): " & m_lastActionError
         wantClr = RGB(220, 38, 38)
     ElseIf LenB(m_schemaError) > 0 Then
         wantCap = "Schema Error (" & m_schemaErrorPath & "): " & m_schemaError
@@ -9397,6 +9715,15 @@ Private Sub BeginEditActiveCell(Optional ByVal seedChar As String = vbNullString
         boxW = MaxSng(32!, col0Right - boxL)
     End If
     OpenInputBoxAt boxL, rTop, boxW, m_rowHeight, initText, (Not isTypedChar)
+    m_editState.IsSeeded = isTypedChar
+    m_editState.OrigText = initText
+    m_editState.BoxText = m_inputBox.Value
+    If Replace$(Replace$(m_editState.BoxText, vbCrLf, vbLf), vbCr, vbLf) _
+        <> Replace$(Replace$(initText, vbCrLf, vbLf), vbCr, vbLf) Then
+        m_editState.Active = False
+        DestroyInputBox
+        ReportSchemaValidationError jPath, "This text contains characters the edit box cannot hold"
+    End If
 End Sub
 
 Private Sub OpenInputBoxAt(ByVal lPt As Single _
@@ -9446,6 +9773,14 @@ Private Sub CommitActiveEdit()
     m_editState.Active = False
     DestroyInputBox
     '
+    If Not st.IsSeeded Then
+        If rawTxt = st.BoxText Then Exit Sub
+        If InStr(1, st.OrigText, vbLf, vbBinaryCompare) > 0 _
+            And InStr(1, st.OrigText, vbCr, vbBinaryCompare) = 0 Then
+            rawTxt = Replace$(rawTxt, vbCrLf, vbLf)
+        End If
+    End If
+    '
     If st.isKeyEdit Then
         Dim newKey As String: newKey = rawTxt
         If LenB(newKey) = 0 Or st.nodeIdx < 0 Then Exit Sub
@@ -9492,8 +9827,10 @@ Private Sub CommitActiveEdit()
         End If
         PushUndoSnapshot
         m_nodes(st.nodeIdx).keyName = newKey
+        Dim keyEvPath As String: keyEvPath = GetNodeJsonPath(st.nodeIdx)
+        Dim keyEvType As jeNodeType: keyEvType = m_nodes(st.nodeIdx).NodeType
         AfterAstMutated st.nodeIdx, (m_viewMode = jeViewTable)
-        RaiseEvent NodeEdited(GetNodeJsonPath(st.nodeIdx), oldKey, newKey, m_nodes(st.nodeIdx).NodeType)
+        RaiseEvent NodeEdited(keyEvPath, oldKey, newKey, keyEvType)
         Exit Sub
     End If
     '
@@ -9541,6 +9878,13 @@ Private Sub CommitActiveEdit()
     '
     Dim resT As jeNodeType, resD As Double, resLex As String, resDec As Boolean, resB As Boolean
     If Not ResolveScalarEditTarget(editSchIdx, IIf(targetNd >= 0, oldType, jeNull), (targetNd < 0), rawTxt, resT, resD, resLex, resDec, resB) Then
+        If targetNd >= 0 Then
+            ReportSchemaValidationError GetNodeJsonPath(targetNd) _
+                , "Not a valid JSON " & IIf(oldType = jeNumber, "number", "value") & ": " & rawTxt
+        ElseIf st.parentNodeIdx >= 0 Then
+            ReportSchemaValidationError FormatChildPathSegment(GetNodeJsonPath(st.parentNodeIdx), st.fieldKey) _
+                , "Not a valid JSON value: " & rawTxt
+        End If
         Exit Sub
     End If
     If targetNd >= 0 And resT = oldType Then
@@ -9577,9 +9921,11 @@ Private Sub CommitActiveEdit()
             m_nodes(targetNd).strVal = rawTxt
     End Select
     '
+    Dim evPath As String: evPath = GetNodeJsonPath(targetNd)
+    Dim evType As jeNodeType: evType = m_nodes(targetNd).NodeType
     Dim newVal As String: newVal = FormatNodeValuePlain(targetNd)
     AfterAstMutated targetNd, structChg
-    RaiseEvent NodeEdited(GetNodeJsonPath(targetNd), oldVal, newVal, m_nodes(targetNd).NodeType)
+    RaiseEvent NodeEdited(evPath, oldVal, newVal, evType)
 End Sub
 
 Private Sub CoerceUserInputToNode(ByVal idx As Long _
@@ -9621,9 +9967,9 @@ End Sub
 
 Private Sub DestroyInputBox()
     If m_inputBox Is Nothing Then Exit Sub
+    On Error Resume Next
     Dim boxName As String: boxName = m_inputBox.Name
     Set m_inputBox = Nothing
-    On Error Resume Next
     m_bodyFrame.Controls.Remove boxName
     On Error GoTo 0
 End Sub
@@ -9678,6 +10024,33 @@ End Sub
 '===============================================================================
 ' Structural Editing Actions (Add, Duplicate, Delete, Move, Sort, Copy/Paste)
 '===============================================================================
+Private Function FindColumnSample(ByVal arrNd As Long, ByRef colKey As String) As Long
+    FindColumnSample = -1
+    Dim r As Long: r = m_nodes(arrNd).FirstChildIdx
+    Do While r >= 0
+        If m_nodes(r).NodeType = jeObject Then
+            Dim f As Long: f = FindObjectChild(r, colKey)
+            If f >= 0 Then
+                FindColumnSample = f
+                If m_nodes(f).NodeType <> jeNull Then Exit Function
+            End If
+        End If
+        r = m_nodes(r).NextSibIdx
+    Loop
+End Function
+
+Private Function SubtreeHeight(ByVal nd As Long) As Long
+    If nd < 0 Then Exit Function
+    Dim h As Long, best As Long
+    Dim ch As Long: ch = m_nodes(nd).FirstChildIdx
+    Do While ch >= 0
+        h = 1 + SubtreeHeight(ch)
+        If h > best Then best = h
+        ch = m_nodes(ch).NextSibIdx
+    Loop
+    SubtreeHeight = best
+End Function
+
 Private Function CreateDefaultChildNode(ByVal containerNd As Long _
                                       , Optional ByVal useTableColsTemplate As Boolean = False) As Long
     Dim chNd As Long: chNd = -1
@@ -9692,9 +10065,13 @@ Private Function CreateDefaultChildNode(ByVal containerNd As Long _
             chNd = AllocNode(jeObject)
             Dim c As Long
             For c = 1 To m_tblColCount - 1
-                Dim fld As Long: fld = AllocNode(jeString)
-                m_nodes(fld).keyName = m_tblCols(c).keyName
-                AppendChildNode chNd, fld
+                Dim smp As Long: smp = FindColumnSample(containerNd, m_tblCols(c).keyName)
+                If smp >= 0 Then
+                    Dim fld As Long
+                    fld = AllocNode(IIf(m_nodes(smp).NodeType = jeString, jeString, jeNull))
+                    m_nodes(fld).keyName = m_tblCols(c).keyName
+                    AppendChildNode chNd, fld
+                End If
             Next c
         End If
     ElseIf m_nodes(containerNd).NodeType = jeObject And contS >= 0 Then
@@ -9706,7 +10083,20 @@ Private Function CreateDefaultChildNode(ByVal containerNd As Long _
         End If
     End If
     If chNd < 0 Then
-        chNd = AllocNode(jeString)
+        Dim newT As jeNodeType: newT = jeString
+        If m_nodes(containerNd).NodeType = jeArray Then
+            Dim arrSmp As Long: arrSmp = m_nodes(containerNd).FirstChildIdx
+            Do While arrSmp >= 0
+                If m_nodes(arrSmp).NodeType <> jeNull Then Exit Do
+                arrSmp = m_nodes(arrSmp).NextSibIdx
+            Loop
+            If arrSmp >= 0 Then
+                If m_nodes(arrSmp).NodeType <> jeString Then newT = jeNull
+            ElseIf m_nodes(containerNd).FirstChildIdx >= 0 Then
+                newT = jeNull
+            End If
+        End If
+        chNd = AllocNode(newT)
         If m_nodes(containerNd).NodeType = jeObject Then
             m_nodes(chNd).keyName = MakeUniqueKey(containerNd, "newKey", contS)
         End If
@@ -9832,6 +10222,11 @@ Private Sub AddNewChildOrRow(Optional ByVal explicitContainerNd As Long = -1)
         PushUndoSnapshot
         Dim newItem As Long: newItem = CreateDefaultChildNode(sc, True)
         AppendChildNode sc, newItem
+        If HasAnyActiveFilter() Then
+            ClearTableFilters
+            m_searchFilter = vbNullString
+            SyncSearchBoxText
+        End If
         AfterAstMutated newItem, True
         Exit Sub
     End If
@@ -9862,6 +10257,11 @@ Private Sub AddNewChildOrRow(Optional ByVal explicitContainerNd As Long = -1)
     AppendChildNode containerNd, chNd
     m_nodes(containerNd).Expanded = True
     If m_nodes(chNd).NodeType = jeObject Or m_nodes(chNd).NodeType = jeArray Then m_nodes(chNd).Expanded = True
+    If HasAnyActiveFilter() Then
+        ClearTableFilters
+        m_searchFilter = vbNullString
+        SyncSearchBoxText
+    End If
     AfterAstMutated chNd, True
     BeginInlineEditForNewTreeNode containerNd, chNd
 End Sub
@@ -9931,6 +10331,9 @@ End Sub
 Private Sub DeleteNodeAction(ByVal targetNd As Long)
     If Not CanDeleteNode(targetNd) Then Exit Sub
     CloseAllPopups
+    Dim cancelDel As Boolean
+    RaiseEvent BeforeEdit(GetNodeJsonPath(targetNd), False, cancelDel)
+    If cancelDel Then Exit Sub
     PushUndoSnapshot
     Dim prevScopePath As String: prevScopePath = Me.ScopePath
     Dim nextSel As Long: nextSel = FindNeighborAfterDelete(targetNd)
@@ -9949,8 +10352,9 @@ End Sub
 Private Sub MoveNodeAction(ByVal targetNd As Long, ByVal moveUp As Boolean)
     If Not CanMoveNode(targetNd) Then Exit Sub
     CloseAllPopups
-    ' Moving rows while a Table column sort is active would immediately re-sort back
+    ' Moving rows while a Table column sort or filter/search is active would swap hidden rows or re-sort back
     If m_viewMode = jeViewTable And m_tblSortCount > 0 Then Exit Sub
+    If HasAnyActiveFilter() Then Exit Sub
     ' Check move eligibility BEFORE pushing Undo snapshot so Redo stack is preserved!
     If moveUp And m_nodes(targetNd).PrevSibIdx < 0 Then Exit Sub
     If (Not moveUp) And m_nodes(targetNd).NextSibIdx < 0 Then Exit Sub
@@ -10001,12 +10405,26 @@ Private Sub PasteJsonFromClipboard(ByVal asChild As Boolean, Optional ByVal expl
                 Dim spSchIdx As Long: spSchIdx = ResolveSchemaForChildKey(spRowNd, spKey)
                 Dim spPath As String: spPath = FormatChildPathSegment(GetNodeJsonPath(spRowNd), spKey)
                 Dim spFrag As Long: spFrag = ParseJsonFragment(rawClip)
+                Dim cancelSp As Boolean
+                RaiseEvent BeforeEdit(spPath, False, cancelSp)
+                If cancelSp Then
+                    If spFrag >= 0 Then FreeSubtree spFrag
+                    Exit Sub
+                End If
                 If spFrag >= 0 Then
+                    If GetNodeDepth(spRowNd) + 1 + SubtreeHeight(spFrag) > MAX_PARSE_DEPTH Then
+                        FreeSubtree spFrag
+                        ReportSchemaValidationError spPath, "Paste would nest deeper than " & CStr(MAX_PARSE_DEPTH) & " levels"
+                        Exit Sub
+                    End If
                     If Not ValidateNewSubtreeForSchema(spFrag, spSchIdx, spPath, "Cannot paste read-only field") Then Exit Sub
+                    Dim spEvNew As String: spEvNew = FormatNodeValuePlain(spFrag)
+                    Dim spEvType As jeNodeType: spEvType = m_nodes(spFrag).NodeType
                     PushUndoSnapshot
                     m_nodes(spFrag).keyName = spKey
                     AppendChildNode spRowNd, spFrag
                     AfterAstMutated spFrag, True
+                    RaiseEvent NodeEdited(spPath, vbNullString, spEvNew, spEvType)
                 Else
                     If spSchIdx >= 0 Then
                         If Not ValidateScalarEditAgainstSchema(spSchIdx, jeNull, True, rawClip, pErrMsg) Then
@@ -10019,7 +10437,10 @@ Private Sub PasteJsonFromClipboard(ByVal asChild As Boolean, Optional ByVal expl
                     m_nodes(spNew).keyName = spKey
                     AppendChildNode spRowNd, spNew
                     CoerceUserInputToNode spNew, rawClip, True, spSchIdx
+                    spEvNew = FormatNodeValuePlain(spNew)
+                    spEvType = m_nodes(spNew).NodeType
                     AfterAstMutated spNew, True
+                    RaiseEvent NodeEdited(spPath, vbNullString, spEvNew, spEvType)
                 End If
                 Exit Sub
             End If
@@ -10035,6 +10456,28 @@ Private Sub PasteJsonFromClipboard(ByVal asChild As Boolean, Optional ByVal expl
         If targetNd < 0 Then targetNd = m_rootIdx
     End If
     Dim frag As Long: frag = ParseJsonFragment(rawClip)
+    Dim isReplacePaste As Boolean
+    isReplacePaste = Not (asChild And (m_nodes(targetNd).NodeType = jeObject Or m_nodes(targetNd).NodeType = jeArray))
+    ' Keep plain scalar values as text when replacing an existing string node
+    If frag >= 0 And isReplacePaste And m_nodes(targetNd).NodeType = jeString Then
+        Select Case m_nodes(frag).NodeType
+            Case jeNumber, jeBoolean, jeNull
+                FreeSubtree frag
+                frag = -1
+        End Select
+    End If
+    Dim pasteEvPath As String, pasteEvOld As String, cancelPaste As Boolean
+    Dim willReplacePaste As Boolean
+    willReplacePaste = isReplacePaste And (frag >= 0 Or (m_nodes(targetNd).NodeType <> jeObject And m_nodes(targetNd).NodeType <> jeArray))
+    If willReplacePaste And CanEditNodeValue(targetNd) Then
+        pasteEvPath = GetNodeJsonPath(targetNd)
+        pasteEvOld = FormatNodeValuePlain(targetNd)
+        RaiseEvent BeforeEdit(pasteEvPath, False, cancelPaste)
+        If cancelPaste Then
+            If frag >= 0 Then FreeSubtree frag
+            Exit Sub
+        End If
+    End If
     If frag < 0 Then
         ' Not valid JSON -> if target is a scalar, replace its value cleanly with clipboard text (respecting schema!)
         If m_nodes(targetNd).NodeType <> jeObject And m_nodes(targetNd).NodeType <> jeArray Then
@@ -10048,12 +10491,20 @@ Private Sub PasteJsonFromClipboard(ByVal asChild As Boolean, Optional ByVal expl
             End If
             PushUndoSnapshot
             CoerceUserInputToNode targetNd, rawClip, False, rawTgtS
+            Dim pasteEvNew As String: pasteEvNew = FormatNodeValuePlain(targetNd)
+            Dim pasteEvType As jeNodeType: pasteEvType = m_nodes(targetNd).NodeType
             AfterAstMutated targetNd, False
+            RaiseEvent NodeEdited(pasteEvPath, pasteEvOld, pasteEvNew, pasteEvType)
         End If
         Exit Sub
     End If
     '
     If asChild And (m_nodes(targetNd).NodeType = jeObject Or m_nodes(targetNd).NodeType = jeArray) Then
+        If GetNodeDepth(targetNd) + 1 + SubtreeHeight(frag) > MAX_PARSE_DEPTH Then
+            FreeSubtree frag
+            ReportSchemaValidationError GetNodeJsonPath(targetNd), "Paste would nest deeper than " & CStr(MAX_PARSE_DEPTH) & " levels"
+            Exit Sub
+        End If
         If Not CanAddChildToContainer(targetNd) Then
             FreeSubtree frag
             ReportSchemaValidationError GetNodeJsonPath(targetNd), "Cannot paste child (blocked by active schema)"
@@ -10112,6 +10563,11 @@ Private Sub PasteJsonFromClipboard(ByVal asChild As Boolean, Optional ByVal expl
             FreeSubtree frag
             Exit Sub
         End If
+        If GetNodeDepth(targetNd) + SubtreeHeight(frag) > MAX_PARSE_DEPTH Then
+            FreeSubtree frag
+            ReportSchemaValidationError pasteEvPath, "Paste would nest deeper than " & CStr(MAX_PARSE_DEPTH) & " levels"
+            Exit Sub
+        End If
         If m_hasSchema Then
             Dim repS As Long: repS = ResolveSchemaForNode(targetNd)
             If repS >= 0 Then
@@ -10132,8 +10588,11 @@ Private Sub PasteJsonFromClipboard(ByVal asChild As Boolean, Optional ByVal expl
                 End If
             End If
         End If
+        pasteEvNew = FormatNodeValuePlain(frag)
+        pasteEvType = m_nodes(frag).NodeType
         PushUndoSnapshot
         ReplaceNodeInPlace targetNd, frag
+        RaiseEvent NodeEdited(pasteEvPath, pasteEvOld, pasteEvNew, pasteEvType)
     End If
 End Sub
 
@@ -10412,11 +10871,12 @@ Private Sub ExecuteTypePick(ByVal itemIdx As Long)
     End If
     '
     PushUndoSnapshot
+    Dim tpEvPath As String: tpEvPath = GetNodeJsonPath(nd)
     Dim oldV As String: oldV = FormatNodeValuePlain(nd)
-    Dim focusNd As Long: focusNd = nd
+    Dim newV As String
     If candNd >= 0 Then
+        newV = FormatNodeValuePlain(candNd)
         ReplaceNodeInPlace nd, candNd
-        focusNd = candNd
     Else
         Dim prevScopePath As String: prevScopePath = Me.ScopePath
         If IsNodeAncestorOrSame(nd, m_scopeNodeIdx) Then
@@ -10424,12 +10884,13 @@ Private Sub ExecuteTypePick(ByVal itemIdx As Long)
             If newT <> jeObject And newT <> jeArray Then m_scopeNodeIdx = m_rootIdx
         End If
         ConvertNodeType nd, newT
+        newV = FormatNodeValuePlain(nd)
         AfterAstMutated nd, True
         If StrComp(prevScopePath, Me.ScopePath, vbBinaryCompare) <> 0 Then
             RaiseEvent ViewModeChanged(m_viewMode, Me.ScopePath)
         End If
     End If
-    RaiseEvent NodeEdited(GetNodeJsonPath(focusNd), oldV, FormatNodeValuePlain(focusNd), newT)
+    RaiseEvent NodeEdited(tpEvPath, oldV, newV, newT)
 End Sub
 
 '===============================================================================
@@ -10644,6 +11105,8 @@ Private Sub ExecuteEnumPick(ByVal itemIdx As Long)
     '
     Dim frag As Long: frag = ParseJsonFragment(chosenJson)
     If frag < 0 Then Exit Sub
+    Dim epEvNew As String: epEvNew = FormatNodeValuePlain(frag)
+    Dim epEvType As jeNodeType: epEvType = m_nodes(frag).NodeType
     PushUndoSnapshot
     Dim focusNd As Long: focusNd = frag
     If isSp Then
@@ -10653,7 +11116,7 @@ Private Sub ExecuteEnumPick(ByVal itemIdx As Long)
     Else
         ReplaceNodeInPlace nd, frag
     End If
-    RaiseEvent NodeEdited(GetNodeJsonPath(focusNd), oldVal, FormatNodeValuePlain(focusNd), m_nodes(focusNd).NodeType)
+    RaiseEvent NodeEdited(jPath, oldVal, epEvNew, epEvType)
 End Sub
 
 '===============================================================================
@@ -10949,7 +11412,7 @@ Private Sub OpenContextMenuAt(ByVal hostX As Single _
         Dim rowNotRoot As Boolean: rowNotRoot = (rowNd >= 0 And rowNd <> m_rootIdx)
         AddCtxItem "add_child", IIf(m_tblIsObjectPropTable, "Add Property", "Append Row"), "Ins", True, CanAddChildToContainer(m_scopeNodeIdx)
         If rowNotRoot Then
-            Dim canMoveTbl As Boolean: canMoveTbl = CanMoveNode(rowNd) And (m_tblSortCount = 0)
+            Dim canMoveTbl As Boolean: canMoveTbl = CanMoveNode(rowNd) And (m_tblSortCount = 0) And (Not HasAnyActiveFilter())
             AddCtxItem "dup_row", IIf(m_tblIsObjectPropTable, "Duplicate Property", "Duplicate Row"), "Ctrl+D", False, CanDuplicateNode(rowNd)
             AddCtxItem "move_row_up", "Move Up", "Alt+Up", False, canMoveTbl And (m_nodes(rowNd).PrevSibIdx >= 0)
             AddCtxItem "move_row_down", "Move Down", "Alt+Down", False, canMoveTbl And (m_nodes(rowNd).NextSibIdx >= 0)
@@ -11014,9 +11477,10 @@ Private Sub OpenContextMenuAt(ByVal hostX As Single _
             AddCtxItem "add_sibling", "Add Sibling", "Ins", True, isNotRoot And CanAddChildToContainer(m_nodes(nd).parentIdx)
         End If
         If isNotRoot Then
+            Dim canMoveTree As Boolean: canMoveTree = CanMoveNode(nd) And (Not HasAnyActiveFilter())
             AddCtxItem "dup_node", "Duplicate Node", "Ctrl+D", False, CanDuplicateNode(nd)
-            AddCtxItem "move_up", "Move Up", "Alt+Up", False, CanMoveNode(nd) And (m_nodes(nd).PrevSibIdx >= 0)
-            AddCtxItem "move_down", "Move Down", "Alt+Down", False, CanMoveNode(nd) And (m_nodes(nd).NextSibIdx >= 0)
+            AddCtxItem "move_up", "Move Up", "Alt+Up", False, canMoveTree And (m_nodes(nd).PrevSibIdx >= 0)
+            AddCtxItem "move_down", "Move Down", "Alt+Down", False, canMoveTree And (m_nodes(nd).NextSibIdx >= 0)
         End If
         If isObj And m_nodes(nd).ChildCount > 1 Then
             Dim canSortK As Boolean: canSortK = (Not m_readOnly) And (Not IsNodeReadOnlyBySchema(nd))
@@ -12454,6 +12918,7 @@ Private Sub m_focusSink_KeyPress(ByVal KeyAscii As MSForms.ReturnInteger)
 End Sub
 
 Private Sub SyncSelectionChrome(ByVal didChange As Boolean)
+    If didChange Then ClearActionErrorState
     UpdateBodyOverlays m_renderedFirstRow, m_renderedLastRow, m_bodyFrame.ScrollTop
     RefreshBreadcrumb
     RefreshFooter

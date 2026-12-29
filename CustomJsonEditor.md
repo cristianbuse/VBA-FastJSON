@@ -124,10 +124,11 @@ Load a JSON Schema object (as a JSON string or parsed `Dictionary`) with `LoadSc
 m_json.LoadSchema "{""type"":""array"",""minItems"":1,""items"":{""type"":""object"",""additionalProperties"":false,""required"":[""code"",""system"",""factor""],""properties"":{""code"":{""type"":""string"",""minLength"":1},""system"":{""type"":""string"",""enum"":[""Metric"",""Imperial""],""default"":""Metric""},""factor"":{""type"":""number"",""exclusiveMinimum"":0,""default"":1}}}}"
 ```
 
-- **Supported keywords**: `type` (single type or union array such as `["string","null"]`, including `integer`), `readOnly`, `minimum`, `exclusiveMinimum` (Draft-07 numeric or Draft-04 boolean), `maximum`, `exclusiveMaximum`, `minLength`, `maxLength`, `minItems`, `maxItems`, `default`, `enum`, `properties`, `required`, `additionalProperties` (`false` or sub-schema), and `items`.
+- **Supported keywords**: `type` (single type or union array such as `["string","null"]`, including `integer`), `readOnly`, `minimum`, `exclusiveMinimum` (Draft-07 numeric or Draft-04 boolean), `maximum`, `exclusiveMaximum`, `minLength`, `maxLength`, `minItems`, `maxItems`, `default`, `enum`, `properties` (including boolean schemas `true` / `false`), `required`, `additionalProperties` (`false` or sub-schema), and `items`. Any unrecognized keywords or type tokens encountered during `LoadSchema` are reported in `SchemaIgnoredKeywords`.
 - **Inline Enum Picker**: Double-clicking or editing a node constrained by `enum` opens an inline dropdown picker of allowed values.
 - **Schema-Guided Record Creation**: Adding a row/item to a schema-constrained array scaffolds a complete default object matching `properties`, `required`, and `default` values.
-- **Validation Feedback**: Any blocked edit or structural violation raises `ValidationError(JsonPath, ErrorMessage)`. Call `ValidateAgainstSchema` to validate the full document on demand, or `ClearSchema` to return to free-form editing.
+- **Validation Feedback**: Any blocked interactive edit raises `ValidationError(JsonPath, ErrorMessage)` and sets `LastValidationError` without marking an otherwise valid document invalid (`SchemaError` always reflects the current AST). Call `ValidateAgainstSchema` to validate the full document on demand, or `ClearSchema` to return to free-form editing.
+- **Host API vs. UI Guards**: `ReadOnly` and schema constraints guard interactive user edits. Programmatic mutators (`SetValue`, `AddChild`, `DeletePath`) remain host-privileged and immediately re-validate the document (`SchemaError` updates on mutation).
 
 ---
 
@@ -162,18 +163,19 @@ m_json.LoadSchema "{""type"":""array"",""minItems"":1,""items"":{""type"":""obje
 - `jeSortDirection`: `jeSortNone`, `jeSortAscending`, `jeSortDescending`
 
 ### Lifecycle
-- `CustomJsonEditor.Init(HostFrame As MSForms.Frame) As CustomJsonEditor`
+- `CustomJsonEditor.Init(HostFrame As MSForms.Frame) As CustomJsonEditor` *(clears any existing child controls inside `HostFrame`)*
 - `CustomJsonEditor.Create(Container As Object, LeftPt, TopPt, WidthPt, HeightPt) As CustomJsonEditor`
-- `BeginUpdate()`, `EndUpdate()`, `Refresh()`, `Move(LeftPt, TopPt, WidthPt, HeightPt)`
-- `OnHostExit(Optional CommitChanges As Boolean = True)`, `ExitEditMode(Optional CommitChanges As Boolean = True)`
+- `BeginUpdate()`, `EndUpdate()` *(batches undo snapshots into a single step, defers validation/projection rebuild/repaint, and raises `Change` once on `EndUpdate`)*
+- `Refresh()`, `Move(LeftPt, TopPt, WidthPt, HeightPt)`
+- `OnHostExit(Optional CommitChanges As Boolean = True) As Boolean` *(returns `False` if unapplied Raw JSON fails validation)*, `ExitEditMode(Optional CommitChanges As Boolean = True)`, `HasPendingEdit` *(Get)*
 - `HostFrame` *(Get)*, `BodyFrame` *(Get)*
 
 ### JSON I/O & Validation
-- `LoadJson(RawJson As Variant) As Boolean` *(accepts `String`, `Byte()`, or `Integer()`)*
-- `LoadValue(Value As Variant) As Boolean`
+- `LoadJson(RawJson As Variant) As Boolean` *(accepts `String`, `Byte()`, or `Integer()`; on parse failure, preserves the previous document while setting `IsValid = False` and populating `LastError`)*
+- `LoadValue(Value As Variant) As Boolean` *(supports up to 128 nesting levels and 4D arrays; returns `False` on overflow)*
 - `ExportValue(Optional JsonPath As String = "$") As Variant`
 - `ToSerializable() As Variant`
-- `JsonText` *(Get/Let)*, `PrettyJson(Optional Indent As Long = 2) As String`, `CompactJson() As String`, `Clear()`
+- `JsonText` *(Get/Let)*, `PrettyJson(Optional Indent As Long = 2) As String`, `CompactJson() As String`, `Clear()` *(note: `JsonText`/`CompactJson` serialize the committed AST; check `HasPendingEdit` or call `OnHostExit(True)` first to include an open edit box or unapplied Raw text)*
 - `IsValid`, `LastError`, `LastErrorLine`, `LastErrorCol`, `NodeCount`
 
 ### Schema Enforcement
@@ -181,7 +183,7 @@ m_json.LoadSchema "{""type"":""array"",""minItems"":1,""items"":{""type"":""obje
 - `LoadSchemaTemplate(TemplateJson As Variant) As Boolean`
 - `LockSchemaFromData() As Boolean`
 - `ClearSchema()`
-- `HasSchema`, `SchemaError`, `SchemaErrorPath`
+- `HasSchema`, `SchemaError`, `SchemaErrorPath`, `SchemaIgnoredKeywords`, `LastValidationError`
 - `ValidateAgainstSchema(Optional ByRef ErrorPath As String, Optional ByRef ErrorMessage As String) As Boolean`
 
 ### JSONPath Queries & Mutations
@@ -189,7 +191,7 @@ m_json.LoadSchema "{""type"":""array"",""minItems"":1,""items"":{""type"":""obje
 - `GetNodeType(JsonPath As String) As jeNodeType`
 - `GetValue(JsonPath As String, Optional DefaultValue As Variant = Empty) As Variant`
 - `GetSubtreeJson(JsonPath As String, Optional Pretty As Boolean = True) As String`
-- `SetValue(JsonPath As String, Value As Variant, Optional ExplicitType As Long = -1) As Boolean`
+- `SetValue(JsonPath As String, Value As Variant, Optional ExplicitType As Long = -1) As Boolean` *(use `"$"` for root; empty `""` is rejected; commits open inline edit / applies dirty Raw text first)*
 - `AddChild(ParentPath As String, KeyName As String, Value As Variant, Optional ExplicitType As Long = -1) As String`
 - `DeletePath(JsonPath As String) As Boolean`
 - `SelectPath(JsonPath As String) As Boolean`
@@ -209,13 +211,18 @@ m_json.LoadSchema "{""type"":""array"",""minItems"":1,""items"":{""type"":""obje
 - **Styling**: `RowHeight`, `FontName`, `FontSize`, `BackColor`, `AlternateRowColor`, `ForeColor`, `HeaderBackColor`, `HeaderForeColor`, `GridLineColor`, `SelectionColor`, `SelectionForeColor`, `HoverColor`, `FooterBackColor`, `FooterForeColor`
 
 ### Events
-- `Change()`
+- `Change()` *(raised after every committed AST mutation, Undo/Redo, Clear, or `EndUpdate` batch)*
 - `SelectionChanged(JsonPath As String, NodeType As jeNodeType)`
-- `BeforeEdit(JsonPath As String, IsKeyEdit As Boolean, ByRef Cancel As Boolean)`
-- `NodeEdited(JsonPath As String, OldValue As String, NewValue As String, NodeType As jeNodeType)`
+- `BeforeEdit(JsonPath As String, IsKeyEdit As Boolean, ByRef Cancel As Boolean)` *(raised before inline edit, boolean toggle, type/enum pick, paste-replace, and interactive delete)*
+- `NodeEdited(JsonPath As String, OldValue As String, NewValue As String, NodeType As jeNodeType)` *(raised after inline edit, boolean toggle, type/enum pick, paste-replace, and `SetValue`)*
 - `ViewModeChanged(NewMode As jeViewMode, ScopePath As String)`
 - `ParseError(ErrorMessage As String, ErrorLine As Long, ErrorCol As Long)`
 - `ValidationError(JsonPath As String, ErrorMessage As String)`
 - `KeyDown(KeyCode As MSForms.ReturnInteger, Shift As Integer)`
 - `BeforeContextMenu(IsHeader As Boolean, JsonPath As String, Col As Long, ByRef Cancel As Boolean)`
 - `ContextMenuClick(ActionKey As String, JsonPath As String, Col As Long)`
+
+### Known Limits
+- **Nesting depth & array dimensions**: Maximum nesting depth is 128 levels; `LoadValue` / `SetValue` / `AddChild` support up to 4D arrays.
+- **Table columns**: Record Table view displays up to 63 data columns (64 including `#`); when a payload has additional keys, the footer notes `(more keys not shown)`.
+- **Floating-point precision**: Numbers outside VBA `Decimal` range are stored as `Double` and serialized with 15 significant digits via `LibJSON.Serialize`.
